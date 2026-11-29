@@ -28,6 +28,9 @@ INTERN_RE = re.compile(r"\b(intern|internship|co-?op)\b", re.I)
 DROP_WORDS = set(EVIDENCE['drop_words'])
 SYNONYMS = EVIDENCE["synonyms"]
 
+COMPOUNDS = [(re.compile(rf"\b{re.escape(p)}\b"), r)
+             for p, r in sorted(EVIDENCE.get("compounds", {}).items(), key=lambda kv: -len(kv[0]))]
+
 
 FILINGS_SQL = f"""
     SELECT company_key, job_title, soc_code, worksite_state,
@@ -73,6 +76,10 @@ def title_tokens(title: str | None) -> frozenset[str]:
     if not title:
         return frozenset()
     text = re.sub(r"[^a-z0-9+#]", " ", title.lower())
+    text = re.sub(r"\s+", " ", text)   # single spaces, so phrases match
+    for pattern, repl in COMPOUNDS:
+        text = pattern.sub(repl, text)
+
     words = [part for w in text.split() for part in SYNONYMS.get(w,w).split()]
     return frozenset(w for w in words if w not in DROP_WORDS and not w.isdigit())
 
@@ -270,7 +277,7 @@ if __name__ == "__main__":
     print(f"\nTARGET SET (US, not stale, not intern): {len(target):,} postings")
     print(target["evidence_level"].value_counts())
 
-    de = target[target["title"].str.contains(r"\bdata engineer|\banalytics engineer", case=False, na=False)]
+    de = target[target["title"].str.contains(r"\b(?:data engineer|analytics engineer", case=False, na=False)]
     print(f"\ndata/analytics engineer jobs: {len(de)}")
     print(de["evidence_level"].value_counts())
 

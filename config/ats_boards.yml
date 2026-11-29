@@ -176,3 +176,16 @@ evidence:
     backend: backend software
     frontend: frontend software
     fullstack: fullstack software
+  compounds:                  # multi-word terms that mean something different from their parts
+    data centers: datacenter
+    data center: datacenter
+    data centre: datacenter
+    data entry: dataentry
+    data security: datasecurity
+
+ranking:
+  adjacent_min_similarity: 0.7    # occupation-mix similarity needed for an "adjacent" role
+  management_words: [manager, director, head, vp, president, chief]
+  contract_words: [contract, contractor, temporary, temp, freelance]
+  generic_role_words: [engineer, developer, analyst, specialist, scientist, consultant,
+                       manager, associate, architect, administrator, technician]
