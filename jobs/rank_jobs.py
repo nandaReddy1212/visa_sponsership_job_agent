@@ -4,7 +4,7 @@ from pathlib import Path
 
 import yaml
 import math
-
+from datetime import date
 import pandas as pd
 from google.cloud import bigquery
 
@@ -315,54 +315,48 @@ def record_sent(path: Path, picked: pd.DataFrame, today) -> pd.DataFrame:
     record_sent_df.to_parquet(path, index=False)
     return record_sent_df
 
-# if __name__ == "__main__":
-#     parser = argparse.ArgumentParser(description="Rank jobs for one candidate profile")
-#     parser.add_argument("--candidate", required=True, help="profile name in config/candidates/")
-#     args = parser.parse_args()
 
-#     candidate = load_candidate(args.candidate)
-#     client = bigquery.Client(project=PROJECT)
-#     job_socs = make_soc_lookup(build_soc_index(load_title_soc(client)))
-#     jobs = pd.read_parquet(ENRICHED_PATH)
-#     jobs = jobs[jobs["is_us"].fillna(False) & ~jobs["is_stale"] & ~jobs["is_internship"]]
-#     jobs = role_fit(jobs, candidate, job_socs)
-
-#     print(f"profile '{candidate['name']}': targets {candidate['target_titles']}")
-#     print(f"target set: {len(jobs):,} postings")
-#     print("\nrole_fit:\n", jobs["role_fit"].value_counts(dropna=False))
-
-#     cols = ["company_name", "title", "role_fit_target", "role_fit_score", "evidence_level"]
-
-#     cols = ["company_name", "title", "role_fit_target", "role_fit_score", "evidence_level"]
-#     for fit in ["title", "adjacent"]:
-#         sub = jobs[jobs["role_fit"] == fit]
-#         print(f"\nsample {fit.upper()} fit:\n",
-#               sub.sample(min(12, len(sub)), random_state=1)[cols].to_string(index=False))
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Rank jobs for one candidate profile")
     parser.add_argument("--candidate", required=True, help="profile name in config/candidates/")
+    parser.add_argument("--record", action="store_true", help="save today's picks to sent history")
     args = parser.parse_args()
 
+    # 1-2: profile and lookups
     candidate = load_candidate(args.candidate)
     client = bigquery.Client(project=PROJECT)
     job_socs = make_soc_lookup(build_soc_index(load_title_soc(client)))
     zips, city_index = build_geo(load_geonames())
     unique_cities = build_unique_cities(city_index)
 
+    # 3-5: filter, role fit, location tiers
     jobs = pd.read_parquet(ENRICHED_PATH)
     jobs = jobs[jobs["is_us"].fillna(False) & ~jobs["is_stale"] & ~jobs["is_internship"]]
     jobs = role_fit(jobs, candidate, job_socs)
     jobs = jobs[jobs["role_fit"].notna()]
     jobs = location_tiers(jobs, candidate, zips, city_index, unique_cities)
 
-    home = zips[candidate["location"]["zip"]]
-    print(f"profile '{candidate['name']}': home {home[2]}, {home[3]}  |  fitting jobs: {len(jobs):,}")
-    print("\nlocation tiers:\n",
-          jobs.groupby(["location_tier", "location_tier_label"]).size().to_string())
+    # 6-7: skip already-sent jobs, pick today's top N
+    today = date.today()
+    sent_path = SENT_DIR / f"{candidate['name']}.parquet"
+    fresh = exclude_sent(jobs, load_sent(sent_path), today)
+    picked = select_top_jobs(fresh, candidate["email"])
 
-    cols = ["company_name", "title", "workplace_type", "location_display",
-            "location_tier_label", "nearest_miles", "nearest_location"]
-    print("\nclosest hybrid/onsite jobs:\n",
-          jobs[jobs["location_tier"] > 0].sort_values(["location_tier", "nearest_miles"])
-          [cols].head(20).to_string(index=False))
+    # 9: print the email list
+    print(f"profile '{candidate['name']}' | {len(jobs):,} fitting jobs | "
+          f"{len(jobs) - len(fresh):,} already sent | {len(picked)} selected\n")
+
+    where = picked.get("nearest_location", picked["location_display"])
+    picked["where"] = where.where(picked["slot"] != "remote", "Remote")
+    picked["wage"] = picked["matched_median_wage"].map(
+        lambda w: f"${w:,.0f}" if pd.notna(w) else "-")
+    cols = ["rank", "slot", "company_name", "title", "where", "evidence_level", "wage", "url"]
+    print(picked[cols].to_string(index=False))
+
+    # 8: record only when asked
+    if args.record:
+        record_sent(sent_path, picked, today)
+        print(f"\nrecorded {len(picked)} jobs -> {sent_path}")
+    else:
+        print("\npreview only - run with --record to save them as sent")
