@@ -42,6 +42,9 @@ CITY_STATE_RE = re.compile(
 WORD_RE = re.compile(r"[A-Za-z][A-Za-z.'\-]*")
 LOC_COLS = ["location_tier", "location_tier_label", "nearest_miles", "nearest_location"]
 
+SENT_DIR = Path("data/state/sent")
+SENT_COLS = ["job_uid", "sent_date", "rank", "slot"]
+
 
 def load_regions(path: Path = REGIONS_PATH) -> dict[str, set[str]]:
     raw = yaml.safe_load(path.read_text(encoding='UTF-8'))['regions']
@@ -288,6 +291,29 @@ def select_top_jobs(jobs: pd.DataFrame, email: dict) -> pd.DataFrame:
     combine_df = pd.concat([remote_count_df, hybrid_onsite_count_df], ignore_index=True)
     combine_df['rank'] = range(1,len(combine_df) + 1)
     return combine_df
+
+SENT_DIR = Path("data/state/sent")
+SENT_COLS = ["job_uid", "sent_date", "rank", "slot"]
+
+def load_sent(path: Path) -> pd.DataFrame:
+    if not path.exists():
+        return pd.DataFrame(columns=SENT_COLS)
+    return pd.read_parquet(path)
+
+def exclude_sent(jobs: pd.DataFrame, sent: pd.DataFrame, today) -> pd.DataFrame:
+    sent_df = sent[sent['sent_date'] < today]
+    exclude_df = jobs[~jobs['job_uid'].isin(sent_df['job_uid'])]
+    return exclude_df
+def record_sent(path: Path, picked: pd.DataFrame, today) -> pd.DataFrame:
+    df =  load_sent(path)
+    removetoday_jobs = df[df['sent_date'] != today]
+    picked_df = picked[['job_uid', 'rank','slot']].copy()
+    picked_df['sent_date'] = today
+    picked_df = picked_df[SENT_COLS]
+    record_sent_df = pd.concat([removetoday_jobs,picked_df], ignore_index=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record_sent_df.to_parquet(path, index=False)
+    return record_sent_df
 
 # if __name__ == "__main__":
 #     parser = argparse.ArgumentParser(description="Rank jobs for one candidate profile")
