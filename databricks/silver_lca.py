@@ -48,6 +48,11 @@ def null_counts(df):
     """Column -> Column: drop a trailing '.0', then remove every non-digit."""
     return F.regexp_replace(F.regexp_replace(c, r"\.0$", ""), r"\D", "")
 
+def _clean_zip(c):
+    """'02139-1234' -> '02139', '2139' -> '02139'."""
+    base = F.split(c,"-").getItem(0)
+    return _digits_only(base).lpad(5, "0")
+
 def standardize_types(df):
     df.printSchema()
     string_cols = [field.name for field in df.schema.fields if isinstance(field.dataType, StringType)]
@@ -60,13 +65,15 @@ def standardize_types(df):
     fein = _digits_only(F.col("EMPLOYER_FEIN"))
 
     df = df.withColumns({
-        "EMPLOYER_FEIN": F.when(F.length(fein) < 9, F.lpad(fein, 9, "0")).otherwise(fein),
-        "NAICS_CODE": _digits_only(F.col("NAICS_CODE")),
-    })
+    "EMPLOYER_FEIN": F.when(F.length(fein) < 9, F.lpad(fein, 9, "0")).otherwise(fein),
+    "NAICS_CODE": _digits_only(F.col("NAICS_CODE")),
+    **{c: _clean_zip(F.col(c)) for c in ["EMPLOYER_POSTAL_CODE", "WORKSITE_POSTAL_CODE"]},
+    **{c: F.upper(F.col(c)) for c in STATE_COLS}})
 
     after = null_counts(df)
     failed = {c: after[c] - before[c] for c in after if after[c] - before[c] > 0}
     print("values that failed to convert:", failed or "none")
+    return df
 
 
      
