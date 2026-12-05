@@ -1,6 +1,6 @@
 from pyspark.sql import functions as F
 from pyspark.sql.window import Window
-
+from pyspark.sql.types import StringType
 
 KEEP_VISA = {"H-1B"}
 KEEP_STATUS = {"Certified", "Certified - Withdrawn"}
@@ -27,7 +27,7 @@ def filter_rows(df):
     for k, v in counts.items():
         print(f"{k:>10}: {v:,}")
     return df
-silver = filter_rows(bronze)
+
 
 BOOL_COLS = ["FULL_TIME_POSITION", "H_1B_DEPENDENT", "SECONDARY_ENTITY", "WILLFUL_VIOLATOR"]
 DATE_COLS = ["RECEIVED_DATE", "DECISION_DATE", "BEGIN_DATE", "END_DATE"]
@@ -40,21 +40,21 @@ STATE_COLS = ["EMPLOYER_STATE", "WORKSITE_STATE"]
 
 def null_counts(df):
      """Return {column_name: number_of_nulls} for every column."""
-     cols = df.count()
-     row = df.select([f.sum(f.col(col).isNull().try_cast("int")).alias(col) for col in cols]).first()
+     cols = df.columns
+     row = df.select([F.sum(F.col(col).isNull().try_cast("int")).alias(col) for col in cols]).first()
      return row.asDict()
  
- def _digits_only(c):
+
+def _digits_only(c):
     """Column -> Column: drop a trailing '.0', then remove every non-digit."""
     return F.regexp_replace(F.regexp_replace(c, r"\.0$", ""), r"\D", "")
 
 def _clean_zip(c):
     """'02139-1234' -> '02139', '2139' -> '02139'."""
     base = F.split(c,"-").getItem(0)
-    return _digits_only(base).lpad(5, "0")
+    return F.lpad(_digits_only(base),5, "0")
 
 def standardize_types(df):
-    df.printSchema()
     string_cols = [field.name for field in df.schema.fields if isinstance(field.dataType, StringType)]
     df = df.withColumns({col: F.nullif(F.trim(F.col(col)), F.lit("")) for col in string_cols})
     before = null_counts(df)
@@ -67,13 +67,19 @@ def standardize_types(df):
     df = df.withColumns({
     "EMPLOYER_FEIN": F.when(F.length(fein) < 9, F.lpad(fein, 9, "0")).otherwise(fein),
     "NAICS_CODE": _digits_only(F.col("NAICS_CODE")),
-    **{c: _clean_zip(F.col(c)) for c in ["EMPLOYER_POSTAL_CODE", "WORKSITE_POSTAL_CODE"]},
+    **{c: _clean_zip(F.col(c)) for c in ["EMPLOYER_POSTAL_CODE", "WORKSITE_POSTAL_CODE"] if c in df.columns},
     **{c: F.upper(F.col(c)) for c in STATE_COLS}})
 
     after = null_counts(df)
     failed = {c: after[c] - before[c] for c in after if after[c] - before[c] > 0}
     print("values that failed to convert:", failed or "none")
     return df
+
+silver = standardize_types(filter_rows(bronze))
+silver.write.mode("overwrite").saveAsTable("workspace.h1b_silver.lca_filings")
+
+
+
 
 
      
