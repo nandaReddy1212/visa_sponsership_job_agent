@@ -5,7 +5,9 @@ import re
 
 KEEP_VISA = {"H-1B"}
 KEEP_STATUS = {"Certified", "Certified - Withdrawn"}
+SUFFIXES = r"(LLC|L L C|INC|INCORPORATED|CORP|CORPORATION|CO|COMPANY|LTD|LIMITED|LP|LLP|PLLC|PC|PA|NA|USA|US)"
 bronze = spark.table("workspace.h1b_bronze.lca_filings_raw")
+
 
 def filter_rows(df):
     """
@@ -128,3 +130,19 @@ def annualize_wages(df):
 silver = annualize_wages(standardize_types(filter_rows(bronze)))
 silver = silver.toDF(*[c.lower() for c in silver.columns])
 silver.write.mode("overwrite").option("overwriteSchema","true").saveAsTable("workspace.h1b_silver.lca_filings")
+
+
+def normalize_name(c):
+    """Remove common suffixes and punctuation."""
+    out = F.upper(c)
+    out = F.regexp_replace(out,r"^THE\s+", "")
+    out = F.regexp_replace(out, "&", " AND ")
+    out = F.regexp_replace(out, r"[^A-Z0-9]", " ",)
+    out = F.regexp_replace(out, r"\s+", " ")
+    out = F.trim(out)
+    out = F.regexp_replace(out, r"\s+(F K A|FKA|FORMERLY|D B A|DBA|A K A|AKA)\b.*$", "")
+    out = F.trim(out)
+    for _ in range(3):
+        out = F.regexp_replace(out, rf"\s+{SUFFIXES}$", "")
+        out = F.trim(out)
+    return out
