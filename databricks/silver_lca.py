@@ -6,6 +6,7 @@ import re
 KEEP_VISA = {"H-1B"}
 KEEP_STATUS = {"Certified", "Certified - Withdrawn"}
 SUFFIXES = r"(LLC|L L C|INC|INCORPORATED|CORP|CORPORATION|CO|COMPANY|LTD|LIMITED|LP|LLP|PLLC|PC|PA|NA|USA|US)"
+BAD_FEINS = {d * 9 for d in "0123456789"}      
 bronze = spark.table("workspace.h1b_bronze.lca_filings_raw")
 
 
@@ -146,3 +147,51 @@ def normalize_name(c):
         out = F.regexp_replace(out, rf"\s+{SUFFIXES}$", "")
         out = F.trim(out)
     return out
+
+UMBRELLA_MIN_NAMES = 5
+
+def build_company_key(df):
+    """Add employer_name_norm, company_key and company_name (display name)."""
+
+    # 1. Normalized name as a real column (the window below needs it)
+    df = df.withColumn("employer_name_norm", normalize_name(F.col("employer_name")))
+
+    # 2. Expressions for the key rules
+    fein = F.col("employer_fein")
+    norm = F.col("employer_name_norm")
+    bad_fein = fein.isin(BAD_FEINS)
+
+    w = Window.partitionBy("employer_fein")
+    names_per_fein = F.size(F.collect_set("employer_name_norm").over(w))
+    umbrella = names_per_fein > UMBRELLA_MIN_NAMES
+
+    # 3. Key: umbrella first (as in pandas, where mask overwrote), then bad FEIN, then FEIN
+    df = df.withColumns({
+        "company_key": (F.when(umbrella, F.concat(fein, F.lit("|"), norm))
+                         .when(bad_fein, F.concat(F.lit("Name:"), norm))
+                         .otherwise(fein)),
+        "is_umbrella": umbrella,          # helper column, used only for the print
+    })
+
+    n_umbrella = df.filter("is_umbrella").select("employer_fein").distinct().count()
+    n_bad = df.filter(bad_fein).count()
+    print(f"umbrella FEINs split by name: {n_umbrella:,}")
+    print(f"placeholder FEINs -> name key: {n_bad:,}")
+    df = df.drop("is_umbrella")
+
+    # 4. Display name: most common original spelling per key
+    rank_w = Window.partitionBy("company_key").orderBy(F.col("count").desc(), "employer_name")
+    display = (df.groupBy("company_key", "employer_name").count()
+                 .withColumn("rn", F.row_number().over(rank_w))
+                 .filter(F.col("rn") == 1)
+                 .select("company_key", F.col("employer_name").alias("company_name")))
+
+    df = df.join(display, "company_key", "left")
+    return df
+
+silver = build_company_key(annualize_wages(standardize_types(filter_rows(bronze))))
+silver = silver.toDF(*[c.lower() for c in silver.columns])
+silver.write.mode("overwrite").option("overwriteSchema","true").saveAsTable("workspace.h1b_silver.lca_filings")
+
+
+# silver.createOrReplaceTempView("silver_check")
