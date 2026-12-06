@@ -1,6 +1,7 @@
 from pyspark.sql import functions as F
 from pyspark.sql.window import Window
 from pyspark.sql.types import StringType
+import re
 
 KEEP_VISA = {"H-1B"}
 KEEP_STATUS = {"Certified", "Certified - Withdrawn"}
@@ -36,6 +37,8 @@ INT_COLS = ["TOTAL_WORKER_POSITIONS", "NEW_EMPLOYMENT", "CONTINUED_EMPLOYMENT",
             "AMENDED_PETITION", "NEW_CONCURRENT_EMPLOYMENT"]
 FLOAT_COLS = ["WAGE_RATE_OF_PAY_FROM", "WAGE_RATE_OF_PAY_TO", "PREVAILING_WAGE"]
 STATE_COLS = ["EMPLOYER_STATE", "WORKSITE_STATE"]
+ANNUAL_MULTIPLIER = {"Year": 1, "Month": 12, "Bi-Weekly": 26, "Week": 52, "Hour": 2080}
+WAGE_MIN, WAGE_MAX = 30_000, 1_000_000
 
 
 def null_counts(df):
@@ -75,15 +78,53 @@ def standardize_types(df):
     print("values that failed to convert:", failed or "none")
     return df
 
-silver = standardize_types(filter_rows(bronze))
-silver.write.mode("overwrite").saveAsTable("workspace.h1b_silver.lca_filings")
+# silver = standardize_types(filter_rows(bronze))
 
+def annualize_wages(df):
+    """Add annualized wage columns, a unit-correction flag and a suspect-wage flag."""
 
+    # 1. Corrected units: a wage of at least $30k must really be a yearly wage
+    wage_unit = F.when(F.col("WAGE_RATE_OF_PAY_FROM") >= WAGE_MIN, "Year").otherwise(F.col("WAGE_UNIT_OF_PAY"))
+    pw_unit = F.when(F.col("PREVAILING_WAGE") >= WAGE_MIN, "Year").otherwise(F.col("PW_UNIT_OF_PAY"))
 
+    # 2. Multipliers: look up each unit in the map (unknown unit -> null)
+    mult_map = F.create_map(*[F.lit(x) for kv in ANNUAL_MULTIPLIER.items() for x in kv])
+    wage_mult = F.try_element_at(mult_map, wage_unit)
+    pw_mult = F.try_element_at(mult_map, pw_unit)
 
+    # 3. Report units that aren't in ANNUAL_MULTIPLIER
+    unknown = set()
+    for c in ["WAGE_UNIT_OF_PAY", "PW_UNIT_OF_PAY"]:
+        rows = (df.filter(F.col(c).isNotNull() & ~F.col(c).isin(list(ANNUAL_MULTIPLIER)))
+                  .select(c).distinct().collect())
+        unknown |= {r[c] for r in rows}
+    if unknown:
+        print("unmapped pay units:", unknown)
 
-     
-   
+    # 4. Annual wages (expressions, built on the variables above)
+    wage_annual_from = F.bround(F.col("WAGE_RATE_OF_PAY_FROM") * wage_mult, 2)
+    wage_annual_to = F.bround(F.col("WAGE_RATE_OF_PAY_TO") * wage_mult, 2)
+    pw_annual = F.bround(F.col("PREVAILING_WAGE") * pw_mult, 2)
 
+    # 5. Add all new columns in one step
+    df = df.withColumns({
+        "wage_unit_corrected": ~wage_unit.eqNullSafe(F.col("WAGE_UNIT_OF_PAY")),
+        "wage_annual_from": wage_annual_from,
+        "wage_annual_to": wage_annual_to,
+        "pw_annual": pw_annual,
+        "wage_to_pw_ratio": F.bround(F.try_divide(wage_annual_from, pw_annual), 3),
+        "wage_is_suspect": ~F.coalesce(wage_annual_from.between(WAGE_MIN, WAGE_MAX), F.lit(False)),
+    })
 
+    # 6. Print how many wages look suspicious
+    stats = df.agg(
+        F.sum(F.col("wage_is_suspect").cast("int")).alias("n"),
+        F.avg(F.col("wage_is_suspect").cast("int")).alias("pct"),
+    ).first()
+    print(f"\nsuspect wages: {stats['n']:,} ({stats['pct']:.2%})")
 
+    return df
+
+silver = annualize_wages(standardize_types(filter_rows(bronze)))
+silver = silver.toDF(*[c.lower() for c in silver.columns])
+silver.write.mode("overwrite").option("overwriteSchema","true").saveAsTable("workspace.h1b_silver.lca_filings")
