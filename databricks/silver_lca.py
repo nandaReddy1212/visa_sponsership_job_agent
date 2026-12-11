@@ -193,5 +193,4 @@ silver = build_company_key(annualize_wages(standardize_types(filter_rows(bronze)
 silver = silver.toDF(*[c.lower() for c in silver.columns])
 silver.write.mode("overwrite").option("overwriteSchema","true").saveAsTable("workspace.h1b_silver.lca_filings")
 
-
 # silver.createOrReplaceTempView("silver_check")
