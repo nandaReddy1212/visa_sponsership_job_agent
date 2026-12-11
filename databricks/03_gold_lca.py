@@ -65,15 +65,8 @@ def build_company_profile(df):
     return prof
 
 gold = build_company_profile(df)
-gold.createOrReplaceTempView("company_profile")
-spark.sql("""SELECT company_type, COUNT(*) AS companies
-FROM company_profile
-GROUP BY company_type
-ORDER BY companies DESC;""")
-
-# COMMAND ----------
-
 gold.write.mode("overwrite").option("overwriteSchema","true").saveAsTable("workspace.h1b_gold.company_profile")
+
 
 # COMMAND ----------
 
@@ -112,21 +105,54 @@ def add_location_and_wage_stats(df, prof):
               (F.col("pct_outside_top_state") >= DISTRIBUTED_MIN_OUTSIDE)
     prof = prof.withColumn("location_pattern", F.when(distributed & F.col("company_type").isin(*PLACEMENT_TYPES),"Distributed (client sites)").when(distributed, "Distributed").otherwise("Concentrated"))
     return prof
-
-
-# COMMAND ----------
-
 prof = add_location_and_wage_stats(df, build_company_profile(df))
-print(prof.count())                                       # expect 51,901
-print(prof.filter(F.col("top_state").isNull()).count())   # expect ~0
-prof.show(truncate=False)
 
 # COMMAND ----------
 
-prof.createOrReplaceTempView("prof_check")
+def pct_rank_avg(col_name):
+    """Same as pandas Series.rank(pct=True): average rank for ties / count of non-null values."""
+    c = F.col(col_name)
+    w_order = Window.orderBy(c.asc_nulls_last())    # nulls last, so they don't shift ranks
+    w_ties = Window.partitionBy(c)                   # all rows with the same value
+    w_all = Window.partitionBy()                     # the whole table
+
+    first_rank = F.rank().over(w_order)              # lowest rank in the tie group
+    n_ties = F.count("*").over(w_ties)               # how many share this value
+    avg_rank = first_rank + (n_ties - 1) / 2         # middle of the tie group
+    n = F.count(c).over(w_all)                       # count(col) skips nulls, like pandas
+
+    return F.when(c.isNotNull(), avg_rank / n)       # null stays null
 
 # COMMAND ----------
 
-spark.sql(
-    """
-   SELECT * FROM prof_check WHERE company_key = '030529614'; """).show()
+import math
+
+def rank_sponsors(prof):
+    ranked = prof.filter((F.col("filings") >= MIN_FILINGS_TO_RANK) & ~F.coalesce(F.col("willful_violator"), F.lit(False)))
+    max_f = ranked.agg(F.max(F.col('filings'))).first()[0]
+    volume_score = F.log1p(F.col("filings"))/math.log1p(max_f)
+    wage_score = F.coalesce(pct_rank_avg("median_wage_to_pw"), F.lit(0))
+    sponsor_score = F.bround(100 * (SCORE_WEIGHTS["volume"] * F.col("volume_score")
+                               + SCORE_WEIGHTS["wage"] * F.col("wage_score")),1)
+    sponsor_rank = F.rank().over(Window.orderBy(F.col("sponsor_score").desc()))
+    distribution_score = F.bround(100 * pct_rank_avg("pct_outside_top_state"), 1)
+    ranked = ranked.withColumns({
+        "volume_score": volume_score,
+        "wage_score": wage_score,
+        "distribution_score": distribution_score
+    })
+    ranked = ranked.withColumn("sponsor_score",  sponsor_score)
+    ranked = ranked.withColumn("sponsor_rank" , sponsor_rank)
+    return ranked
+prof = add_location_and_wage_stats(df, build_company_profile(df))
+ranked = rank_sponsors(prof)
+
+
+
+# COMMAND ----------
+
+score_cols = ["company_key", "volume_score", "wage_score", "sponsor_score",
+              "sponsor_rank", "distribution_score"]
+sponsors = prof.join(ranked.select(score_cols), "company_key", "left")
+(sponsors.write.mode("overwrite").option("overwriteSchema", "true")
+         .saveAsTable("workspace.h1b_gold.sponsors"))
