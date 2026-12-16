@@ -32,7 +32,6 @@ def filter_rows(df):
         print(f"{k:>10}: {v:,}")
     return df
 
-
 BOOL_COLS = ["FULL_TIME_POSITION", "H_1B_DEPENDENT", "SECONDARY_ENTITY", "WILLFUL_VIOLATOR"]
 DATE_COLS = ["RECEIVED_DATE", "DECISION_DATE", "BEGIN_DATE", "END_DATE"]
 INT_COLS = ["TOTAL_WORKER_POSITIONS", "NEW_EMPLOYMENT", "CONTINUED_EMPLOYMENT",
@@ -79,9 +78,8 @@ def standardize_types(df):
     after = null_counts(df)
     failed = {c: after[c] - before[c] for c in after if after[c] - before[c] > 0}
     print("values that failed to convert:", failed or "none")
+    df = df.withColumn("filing_fiscal_year", F.year(F.col("received_date")) + F.when(F.month(F.col("received_date"))>=10,1).otherwise(0) )
     return df
-
-# silver = standardize_types(filter_rows(bronze))
 
 def annualize_wages(df):
     """Add annualized wage columns, a unit-correction flag and a suspect-wage flag."""
@@ -127,11 +125,6 @@ def annualize_wages(df):
     print(f"\nsuspect wages: {stats['n']:,} ({stats['pct']:.2%})")
 
     return df
-
-silver = annualize_wages(standardize_types(filter_rows(bronze)))
-silver = silver.toDF(*[c.lower() for c in silver.columns])
-silver.write.mode("overwrite").option("overwriteSchema","true").saveAsTable("workspace.h1b_silver.lca_filings")
-
 
 def normalize_name(c):
     """Remove common suffixes and punctuation."""
@@ -193,4 +186,3 @@ silver = build_company_key(annualize_wages(standardize_types(filter_rows(bronze)
 silver = silver.toDF(*[c.lower() for c in silver.columns])
 silver.write.mode("overwrite").option("overwriteSchema","true").saveAsTable("workspace.h1b_silver.lca_filings")
 
-# silver.createOrReplaceTempView("silver_check")
