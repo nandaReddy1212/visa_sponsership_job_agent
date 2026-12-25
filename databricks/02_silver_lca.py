@@ -1,7 +1,14 @@
+# Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 from pyspark.sql import functions as F
 from pyspark.sql.window import Window
 from pyspark.sql.types import StringType
 import re
+
+# COMMAND ----------
 
 KEEP_VISA = {"H-1B"}
 KEEP_STATUS = {"Certified", "Certified - Withdrawn"}
@@ -31,6 +38,10 @@ def filter_rows(df):
     for k, v in counts.items():
         print(f"{k:>10}: {v:,}")
     return df
+
+
+
+# COMMAND ----------
 
 BOOL_COLS = ["FULL_TIME_POSITION", "H_1B_DEPENDENT", "SECONDARY_ENTITY", "WILLFUL_VIOLATOR"]
 DATE_COLS = ["RECEIVED_DATE", "DECISION_DATE", "BEGIN_DATE", "END_DATE"]
@@ -81,6 +92,8 @@ def standardize_types(df):
     df = df.withColumn("filing_fiscal_year", F.year(F.col("received_date")) + F.when(F.month(F.col("received_date"))>=10,1).otherwise(0) )
     return df
 
+# COMMAND ----------
+
 def annualize_wages(df):
     """Add annualized wage columns, a unit-correction flag and a suspect-wage flag."""
 
@@ -125,6 +138,8 @@ def annualize_wages(df):
     print(f"\nsuspect wages: {stats['n']:,} ({stats['pct']:.2%})")
 
     return df
+
+# COMMAND ----------
 
 def normalize_name(c):
     """Remove common suffixes and punctuation."""
