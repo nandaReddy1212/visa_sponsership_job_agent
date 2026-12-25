@@ -23,10 +23,6 @@ df = df.withColumns({
 
 # COMMAND ----------
 
-df.groupBy("fiscal_year", "fiscal_quarter").count().orderBy("fiscal_year", "fiscal_quarter").show()
-
-# COMMAND ----------
-
 
 df = df.withColumn("_ingest_ts", F.current_timestamp())
 df.write.mode("overwrite").option("overwriteSchema", "true") \
