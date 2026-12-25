@@ -1,0 +1,1 @@
+93% of companies sit far from the thresholds. Of the ~2,400 in the middle range, 30% are 2–3-filing companies (planned fix: minimum-filings guard), and 70% are genuinely mixed placement models, where the 0.30 and 0.50 cut-offs are a deliberate judgment.
