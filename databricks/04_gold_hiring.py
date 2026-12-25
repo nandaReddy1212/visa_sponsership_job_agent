@@ -29,6 +29,7 @@ def hiring_by_year(df):
                     F.sum(ext).alias("extensions"),
                     F.coalesce(F.sum("new_concurrent_employment"), F.lit(0)).alias("concurrent"),
                     F.sum("total_worker_positions").alias("workers"),
+                    F.count("*").alias("filings")
                 ))
 
     hiring = F.col("new_hires") + F.col("transfers_in")
@@ -45,7 +46,7 @@ def hiring_by_year(df):
 
 HIRING_MIN_ACTIVE = 0.30       # share >= this -> Actively hiring
 HIRING_MIN_LIMITED = 0.10      # share >= this -> Limited hiring, below -> Extensions only
-HIRING_MIN_POSITIONS = 10      # fewer positions in the latest year -> too few to judge
+HIRING_MIN_FILINGS = 5     # fewer positions in the latest year -> too few to judge
 LATEST_YEAR = TREND_YEARS[1]   # 2026
 
 def build_hiring_status(by_year):
@@ -62,8 +63,9 @@ def build_hiring_status(by_year):
         F.max_by("positions", yr).alias("positions_latest"),
         F.max_by("new_hires", yr).alias("new_hires_latest"),
         F.max_by("transfers_in", yr).alias("transfers_in_latest"),
+        F.max_by("filings", yr).alias("filings_latest"),
         F.sum("positions").alias("positions_total"),
-        F.sum(F.col("new_hires") + F.col("transfers_in")).alias("hiring_total"),
+        F.sum(F.col("new_hires") + F.col("transfers_in")).alias("hiring_total")
     )
 
     # 2. Derived columns and the label
@@ -73,7 +75,7 @@ def build_hiring_status(by_year):
         "hiring_share_change": F.when(F.col("years_filed") > 1,
                                       F.bround(share - F.col("hiring_share_first"), 3)),
         "hiring_status": (F.when(F.col("latest_year") < LATEST_YEAR, "No recent filings")
-                           .when(F.col("positions_latest") < HIRING_MIN_POSITIONS, "Too few filings")
+                           .when(F.col("filings_latest") < HIRING_MIN_FILINGS , "Too few filings")
                            .when(share < HIRING_MIN_LIMITED, "Extensions only")
                            .when(share < HIRING_MIN_ACTIVE, "Limited hiring (mostly extensions)")
                            .otherwise("Actively hiring")),
@@ -87,10 +89,6 @@ def build_hiring_status(by_year):
 
 by_year = hiring_by_year(df)
 status = build_hiring_status(by_year)
-
-status.groupBy("hiring_status").count().orderBy(F.desc("count")).show(truncate=False)
-
-status.filter(F.col("company_key").isin("941687665", "560906609")).show(truncate=False)
 
 # COMMAND ----------
 
