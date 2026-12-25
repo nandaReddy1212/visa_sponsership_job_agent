@@ -1,112 +1,113 @@
 # H-1B Job Matching Agent
 
-An end-to-end data engineering + AI agent project that finds jobs at companies that actually sponsor H-1B visas, ranks those sponsors, and emails a daily top-10 list of matching roles — with a focus on remote-friendly employers.
+An end-to-end data engineering + AI agent project that finds jobs at companies that actually sponsor H-1B visas, ranks those sponsors, shows whether each one is **still hiring new H-1B workers or only extending existing ones**, and emails a daily top-10 list of matching roles.
 
-It combines public U.S. Department of Labor (DOL) Labor Condition Application (LCA) filings with live job postings from Greenhouse and Lever, models them in BigQuery, and uses an ADK + Gemini agent to match jobs to a candidate.
+It combines public U.S. Department of Labor (DOL) Labor Condition Application (LCA) filings with live job postings from Greenhouse and Lever. The LCA pipeline was first built in pandas + BigQuery, then **migrated to Databricks (PySpark, Delta, Unity Catalog)** with a bronze/silver/gold medallion design and reconciled row-for-row against the original.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    A[DOL LCA disclosure files] --> C[Airflow<br/>local Docker]
-    B[Greenhouse / Lever<br/>job APIs] --> C
-    C --> D[(BigQuery<br/>partitioned + clustered<br/>vector search)]
-    D --> E[ADK + Gemini<br/>matching agent]
-    E --> F[Daily top-10<br/>email]
+    A[DOL LCA quarterly files<br/>FY2024–FY2026] --> P[Excel → Parquet<br/>local Python]
+    P --> V[(Unity Catalog volume)]
+    V --> BR[Bronze<br/>raw Delta]
+    BR --> SI[Silver<br/>clean filings]
+    SI --> GO[Gold<br/>sponsors · hiring status]
+    J[Greenhouse / Lever<br/>job APIs] --> R[Job parsing +<br/>sponsor evidence]
+    GO --> R
+    R --> AG[ADK + Gemini<br/>matching agent]
+    AG --> E[Daily top-10 email]
 ```
 
 | Layer | Tooling |
 |---|---|
-| Ingestion & cleaning | Python, pandas, Parquet |
-| Orchestration | Apache Airflow (local Docker) |
-| Warehouse | BigQuery — partitioned by decision date, clustered by company and worksite state, vector search for job matching |
-| Agent | Google ADK + Gemini |
-| Delivery | Daily email digest |
+| Ingestion | Python, pandas, Parquet |
+| Lakehouse | Databricks Free Edition — PySpark, Delta tables, Unity Catalog, Git folders |
+| Original warehouse | BigQuery (Phase 1–2; kept as the reconciliation baseline) |
+| Job matching | Python, YAML config, GeoNames postal data |
+| Agent (planned) | Google ADK + Gemini |
+| Delivery (planned) | Daily email digest |
 
 ## Roadmap
 
 | Phase | Scope | Status |
 |---|---|---|
-| 1 | LCA data → cleaning → company profiles → sponsor ranking → BigQuery | Pipeline complete; BigQuery load in progress |
-| 2 | Greenhouse / Lever job ingestion, joined to sponsors | Planned |
-| 3 | Airflow DAGs for scheduled runs | Planned |
-| 4 | ADK + Gemini matching agent with BigQuery vector search | Planned |
+| 1 | LCA data → cleaning → company profiles → sponsor ranking → BigQuery | ✅ Done |
+| 2 | Greenhouse / Lever job ingestion, sponsor evidence, per-candidate ranking | ✅ Done |
+| 3 | Migrate the LCA pipeline to Databricks (bronze/silver/gold), add 3 fiscal years and hiring-vs-extensions analysis | ✅ LCA pipeline done · ⏳ job postings to Databricks, Workflow scheduling |
+| 4 | ADK + Gemini matching agent (incl. sponsors not on Greenhouse/Lever) | Planned |
 | 5 | Daily top-10 email | Planned |
 
 ## Data source
 
-[DOL Office of Foreign Labor Certification — LCA disclosure data](https://www.dol.gov/agencies/eta/foreign-labor/performance). Every H-1B petition requires a certified LCA, so these filings show which employers sponsor, for which roles, where, and at what wage.
+[DOL Office of Foreign Labor Certification — LCA disclosure data](https://www.dol.gov/agencies/eta/foreign-labor/performance). Every H-1B petition requires a certified LCA, so these filings show which employers sponsor, for which roles, where, at what wage — and whether each position is a new hire, a transfer from another employer, or an extension.
 
-Current input: `LCA_Disclosure_Data_FY2026_Q3.xlsx` (437,496 filings, ~100 columns).
+**Current input:** 12 quarterly files, FY2024 Q1 → FY2026 Q4 (Oct 2023 – Sep 2026), **1,711,448 filings**.
 
-**Privacy:** the raw files contain names, emails and phone numbers of employer contacts, attorneys and form preparers. Those columns are dropped at ingest and never stored or committed. Raw and intermediate data are excluded from the repo via `.gitignore`.
+| Fiscal year | Q1 (Oct–Dec) | Q2 (Jan–Mar) | Q3 (Apr–Jun) | Q4 (Jul–Sep) | Total |
+|---|---|---|---|---|---|
+| FY2024 | 99,692 | 123,978 | 216,470 | 120,897 | 561,037 |
+| FY2025 | 107,414 | 132,133 | 238,425 | 118,580 | 596,552 |
+| FY2026 | 82,477 | 121,912 | 230,263 | 119,207 | 553,859 |
 
-## Phase 1 pipeline
+Each file covers **one quarter only** (verified from decision-date ranges); FY2025 matches DOL's published quarterly statistics.
 
-All logic lives in `ingest/clean_lca.py` as small, testable functions. `run()` chains them into one pipeline that both the BigQuery loader and the future Airflow DAG call:
+**Privacy:** the raw files contain names, emails and phone numbers of employer contacts, attorneys and form preparers. Those columns are dropped at ingest and never stored or committed. Raw and intermediate data, and personal candidate profiles, are excluded from the repo via `.gitignore`.
+
+---
+
+## Phase 1 — pandas + BigQuery pipeline
+
+All logic lives in `ingest/clean_lca.py` as small, testable functions chained by `run()`:
 
 ```
 filter_rows → standardize_types → annualize_wages → build_company_key
 → build_company_profile → add_location_and_wage_stats → rank_sponsors
 ```
 
+Phase 1 was built on a single file (FY2026 Q3, 437,496 filings). Those results are the **baseline the Databricks migration was reconciled against**.
+
 ### 1. Column selection — `explore_lca.py`
-Keeps 35 of ~100 columns (case, role, employer, company-type signals, worksite, wages). Reads everything as text so FEINs and ZIP codes keep leading zeros, and caches the slow Excel read as Parquet.
+Keeps 38 of ~100 columns (case, role, employer, company-type signals, worksite, wages, all six petition-type counts). Reads everything as text so FEINs and ZIP codes keep leading zeros, and writes one Parquet file per quarterly Excel file (`lca_fy2025_q3.parquet`). It tolerates schema drift: a `RENAME` map fixes column-name variants between files (FY2025 Q1 spells it `H-1B_DEPENDENT`), and missing columns are added as empty so every Parquet has the same schema.
 
 ### 2. Row filtering — `filter_rows`
-
-| Step | Rows |
-|---|---|
-| Raw | 437,496 |
-| H-1B only (drops E-3, H-1B1 Chile/Singapore) | 426,952 |
-| Certified + Certified-Withdrawn | 417,721 |
-| Deduplicated on `CASE_NUMBER` | 417,721 |
+H-1B only (drops E-3 and H-1B1 Chile/Singapore) → Certified + Certified-Withdrawn → deduplicated on `CASE_NUMBER`, keeping the latest decision.
 
 ### 3. Type standardization — `standardize_types`
-Trims text and nulls empty strings; maps `Yes/No` and `Y/N` to nullable booleans; parses dates; casts counts and wages to numbers; normalizes FEINs (9 digits) and ZIP codes (5 digits) as text. A conversion-failure report compares null counts before and after so nothing is silently coerced — result: 0 failures.
+Trims text and nulls empty strings; maps `Yes/No` and `Y/N` to booleans; parses dates; casts counts and wages to numbers; normalizes FEINs (9 digits) and ZIP codes (5 digits) as text. A conversion-failure report compares null counts before and after so nothing is silently coerced — result: 0 failures, on all 12 files.
 
 ### 4. Wage annualization — `annualize_wages`
 Converts hourly, weekly, bi-weekly and monthly pay to annual (Hour × 2080, Week × 52, Bi-Weekly × 26, Month × 12) and computes `wage_to_pw_ratio` (offered wage ÷ prevailing wage).
 
 - Fixes obvious unit errors (e.g. `151000` entered as *Hour*): any raw amount ≥ $30k is treated as annual, tracked in `wage_unit_corrected`. This cut suspect wages from 488 (0.12%) to 52 (0.01%).
 - Flags the remaining out-of-range wages as `wage_is_suspect` instead of dropping them; they are excluded from wage aggregates.
-- Sanity checks pass: the 1st-percentile wage/PW ratio is exactly 1.000 (no filing below prevailing wage), and median wage rises cleanly with wage level — I: $86k, II: $112k, III: $135k, IV: $167k.
+- Sanity checks: the 1st-percentile wage/PW ratio is exactly 1.000 (no filing below prevailing wage), and median wage rises cleanly with wage level — I: $86k, II: $112k, III: $135k, IV: $167k.
 
 ### 5. Company key — `build_company_key`
 - **Key = `EMPLOYER_FEIN`** — the legal entity that files the petition, and the one an H-1B transfer goes to.
-- **Name normalization** handles display names and the fallback key: uppercase, `&` → `AND`, strip punctuation, leading "THE", legal suffixes (LLC, INC, CORP…), and rename / trade-name tails ("F/K/A …", "FORMERLY …", "D/B/A …").
-- **Umbrella FEINs** — some public systems file many distinct employers under one tax ID (e.g. all SUNY campuses). FEINs with more than 5 distinct normalized names are split by FEIN + name so each campus is its own employer (13 FEINs split).
-- Subsidiaries with separate FEINs (e.g. Amazon.com Services, Amazon Web Services) stay separate legal employers.
-- Result: 57,087 raw names → 52,585 normalized → 51,901 company keys.
+- **Name normalization** for display names and the fallback key: uppercase, `&` → `AND`, strip punctuation, leading "THE", legal suffixes (LLC, INC, CORP…), and rename / trade-name tails ("F/K/A …", "D/B/A …").
+- **Umbrella FEINs** — some public systems file many distinct employers under one tax ID (e.g. SUNY campuses, the University of Wisconsin System, the VA). FEINs with more than 5 distinct normalized names are split by FEIN + name (13 FEINs in FY2026 Q3).
+- **Display name** = the most common original spelling per key.
 
 ### 6. Company type labels — `build_company_profile`
-One row per company, labeled by NAICS code plus filing behavior. Rules apply in priority order:
+One row per company, labeled by NAICS code plus filing behavior. Rules apply in priority order (first match wins):
 
 | Label | Rule |
 |---|---|
 | Staffing | NAICS `5613*` |
 | IT Consulting | IT-services / consulting NAICS **and** (≥30% of filings at client sites **or** ≥50% H-1B dependent) |
 | Client placement | Any NAICS, ≥50% of filings at client sites |
-| Professional services | Management consulting / accounting NAICS (`5416*`, `5412*`) not meeting the placement tests |
+| Professional services | Management consulting / accounting NAICS (`5416*`, `5412*`) |
 | University (likely cap-exempt) | NAICS `6113*` — can file outside the H-1B lottery |
 | Research | NAICS `5417*` |
 | Direct employer | Everything else |
 
-NAICS alone isn't enough — big tech can share IT-services codes — so client-site share (`SECONDARY_ENTITY`) and H-1B dependency confirm the consulting model.
-
-| Type | Companies | Filings |
-|---|---|---|
-| Direct employer | 39,248 | 259,286 |
-| IT Consulting | 5,622 | 90,409 |
-| University (likely cap-exempt) | 1,065 | 23,839 |
-| Professional services | 2,614 | 20,739 |
-| Research | 1,821 | 10,322 |
-| Client placement | 1,186 | 8,508 |
-| Staffing | 345 | 4,618 |
+- `pct_secondary` = share of a company's filings placing the worker at a client site; `pct_h1b_dependent` = share where the employer declared itself H-1B dependent (a legal status: H-1B workers make up a large share of its own staff).
+- **Threshold check:** 93% of companies sit near 0% or 100% client-site placement, far from the cut-offs. Of the ~2,400 in between, 30% are 2–3-filing companies (spikes at ½ and ⅓); the rest are genuinely mixed business models.
 
 ### 7. Sponsor ranking and remote signal — `add_location_and_wage_stats`, `rank_sponsors`
 
-Sponsor quality and remote-friendliness are **kept separate on purpose**. An early version blended geographic spread into the sponsor score, which pushed small staffing firms above Google and Microsoft. Now:
+Sponsor quality and remote-friendliness are **kept separate on purpose**. An early version blended geographic spread into the sponsor score, which pushed small staffing firms above Google and Microsoft.
 
 **`sponsor_score` (0–100)** answers *"does this company sponsor a lot and pay well?"*
 
@@ -115,16 +116,14 @@ Sponsor quality and remote-friendliness are **kept separate on purpose**. An ear
 | Volume | `log(1 + filings)` scaled to the largest sponsor | 60% |
 | Pay quality | percentile of median offered wage ÷ prevailing wage | 40% |
 
-The log scale matters: filing counts are heavy-tailed, and a plain percentile put a 54-filing firm almost level with Amazon's 13,711. Companies need ≥ 5 filings and no willful-violator flag to be ranked (10,546 of 51,901).
+The log scale matters: filing counts are heavy-tailed, and a plain percentile put a 54-filing firm almost level with Amazon. Companies need ≥ 5 filings and no willful-violator flag to be ranked.
 
-**Remote signal** is its own set of columns that the agent filters on:
-- `n_worksite_states` and `pct_outside_top_state` — spread, not just raw state count, so a large single-HQ company with satellite offices isn't mistaken for a distributed one.
+**Remote signal** — separate columns the agent filters on:
+- `n_worksite_states`, `pct_outside_top_state` — spread, not just raw state count.
 - `location_pattern` — **Distributed** (≥ 5 states and ≥ 60% of filings outside the top state), **Distributed (client sites)** for consulting / placement / staffing firms, or **Concentrated**.
 - `distribution_score` — percentile of `pct_outside_top_state`.
 
-A remote-friendly query filters on `location_pattern` and `company_type`, then sorts by `sponsor_rank`. Company type is also a filter, never part of the score — users can choose to include or exclude consulting and staffing.
-
-**Top 10 sponsors (FY2026 Q3):**
+**Top 10 sponsors (Phase 1, FY2026 Q3):**
 
 | Rank | Company | Type | Filings | Wage ÷ PW | Score |
 |---|---|---|---|---|---|
@@ -139,29 +138,149 @@ A remote-friendly query filters on `location_pattern` and `company_type`, then s
 | 8 | Amazon Web Services, Inc. | Direct employer | 2,440 | 1.18 | 81.0 |
 | 10 | Salesforce, Inc. | Direct employer | 1,569 | 1.24 | 80.5 |
 
-Validation: remote-first companies such as Coinbase, Reddit and HubSpot surface in the distributed direct-employer list.
-
 ### 8. Load to BigQuery — `ingest/load_bq.py`
 
 | Table | Grain | Partitioning | Clustering |
 |---|---|---|---|
-| `h1b_jobs.lca_filings` | one row per case (417,721) | `decision_date`, monthly | `company_key`, `worksite_state`, `soc_code` |
-| `h1b_jobs.sponsors` | one row per company (51,901) | none (small table) | `company_type`, `location_pattern` |
+| `h1b_jobs.lca_filings` | one row per case | `decision_date`, monthly | `company_key`, `worksite_state`, `soc_code` |
+| `h1b_jobs.sponsors` | one row per company | none (small table) | `company_type`, `location_pattern` |
 
-- Monthly partitions stay well-sized as more quarters are added; clustering matches how the agent filters (company, state, occupation).
-- `sponsors` holds every company; score columns are null for unranked ones so the agent can still look up a small sponsor.
-- Columns are snake_case, and every row carries a `load_ts` audit timestamp.
-- `WRITE_TRUNCATE` makes reruns idempotent. Multi-quarter loads will move to a `MERGE` on `case_number` in the Airflow phase.
-- Verification queries live in `sql/checks.sql` (partition counts, the remote-sponsor query).
+`WRITE_TRUNCATE` makes reruns idempotent; verification queries live in `sql/checks.sql`.
+
+---
+
+## Phase 2 — job postings and per-candidate ranking
+
+| Step | Script | What it does |
+|---|---|---|
+| Board discovery | `jobs/discover_boards.py` | Guesses Greenhouse / Lever board slugs for the top sponsors, probes them, and accepts a board only on an exact or strong name match (tiered matching, manual `overrides` / `rejects` in `config/ats_boards.yml`) |
+| Fetch | `jobs/fetch_postings.py` | Saves raw JSON per board and date, with a fetch log |
+| Parse | `jobs/parse_postings.py` | Unified schema (`job_uid`, location, US / non-US, workplace type, stale flag at 180 days) |
+| Sponsor evidence | `jobs/sponsor_evidence.py` | Links each posting to the company's LCA history: **strong** (≥3 filings for a matching title), **some**, **occupation** (same SOC occupation mix), or **company_only** |
+| Load | `jobs/load_postings.py` | BigQuery table partitioned by `run_date`, clustered by company, evidence and workplace type |
+| Rank | `jobs/rank_jobs.py` | Ranks jobs for one candidate profile and picks the daily top-N |
+
+**Result:** 92 accepted boards → 8,624 postings. In the target set, 948 postings have *strong* sponsor evidence, 459 *some*, 877 *occupation*, 1,337 *company_only*.
+
+**Candidate profiles** (`config/candidates/<name>.yml`, copied from `example.yml`): target job titles, management vs. individual-contributor track, home ZIP, commute radius, region order and email settings. Users never edit keyword lists — title matching uses normalization (synonyms, compounds such as *data center*), an overlap coefficient with at least two shared meaningful words, and the SOC occupation mix for adjacent roles.
+
+**Ranking:** remote roles first, then hybrid / onsite ordered by commute distance from the candidate's ZIP (GeoNames postal data, haversine distance), then home state, then the candidate's region order (`config/regions.yml`), then anywhere in the US. A sent-history file prevents repeats across days.
+
+```bash
+python -m jobs.rank_jobs --candidate <your-name>            # preview
+python -m jobs.rank_jobs --candidate <your-name> --record   # preview + save to sent history
+```
+
+---
+
+## Phase 3 — Databricks migration (PySpark + Delta)
+
+The LCA pipeline was rewritten in PySpark as a medallion architecture in Unity Catalog (`workspace` catalog), with notebooks in `databricks/` synced to this repo through a Databricks Git folder.
+
+| Notebook | Layer | Output |
+|---|---|---|
+| `01_bronze_lca.py` | Bronze | `h1b_bronze.lca_filings_raw` — all quarterly Parquet files as-is, plus `_source_file` (from `_metadata.file_path`), `_ingest_ts`, `fiscal_year`, `fiscal_quarter` |
+| `silver_lca.py` | Silver | `h1b_silver.lca_filings` — filtered, typed, annualized, company-keyed filings |
+| `03_gold_lca.py` | Gold | `h1b_gold.company_profile`, `h1b_gold.sponsors` — labels, location / wage stats, scores |
+| `04_gold_hiring.py` | Gold | `h1b_gold.company_hiring_by_year`, `h1b_gold.company_hiring_status`, view `sponsors_with_hiring` |
+
+### Reconciliation against the pandas / BigQuery pipeline
+
+Before loading more years, the PySpark version was run on the same FY2026 Q3 file and compared with BigQuery:
+
+| Check | Result |
+|---|---|
+| Rows after each filter step; status split (392,175 / 25,546) | identical |
+| Column totals (worker positions, new employment, continued employment, change of employer) | identical |
+| Suspect wages (52), unit corrections (461), wage sums to the cent | identical |
+| Company keys (51,901), FEIN / ZIP formats | identical |
+| Location stats, top states, `location_pattern` counts | identical |
+| `volume_score`, `wage_score`, `sponsor_score`, `sponsor_rank`, `distribution_score` (spot-checked) | identical to every decimal |
+| `company_type` | identical except ~5 companies — see below |
+
+**The ~5-company difference** comes from ties: 780 companies (in both systems) file equally often under two NAICS codes. pandas picked one arbitrarily; PySpark breaks ties deterministically (lowest code). Only ties between codes that fall under different label rules change a label.
+
+### pandas → PySpark lessons
+
+| pandas | PySpark | Why it matters |
+|---|---|---|
+| `sort_values` + `drop_duplicates` | `row_number()` over a window | Spark doesn't guarantee row order; `dropDuplicates` keeps an arbitrary row |
+| `errors="coerce"` | `try_cast` | Serverless runs in ANSI mode: a plain `cast` on a bad value fails the job |
+| `zfill` | `lpad` with a length guard | `lpad` truncates longer strings; `zfill` never does |
+| `groupby(...).transform("nunique")` | `size(collect_set(...)) OVER (...)` | `countDistinct` isn't allowed over a window |
+| `rank(pct=True)` | custom helper: average tie rank ÷ non-null count | Spark's `percent_rank` uses a different formula (0-based, min tie rank) |
+| `round` (half-to-even) | `bround` | `F.round` rounds half-up |
+| NaN comparisons, `isin` on NaN, `any` | `eqNullSafe`, `coalesce(..., False)` | Null semantics differ; each one would shift counts silently |
+| Columns used in the same `select` | separate `withColumns` steps | A window can't reference a column alias created in the same step |
+
+### Multi-year load
+
+- FY2023 files lack `EMPLOYER_FEIN`, so the pipeline starts at **FY2024** (FEIN is the company key).
+- After filtering: 1,711,448 raw → 1,668,748 H-1B → 1,631,857 certified → **1,603,208 deduplicated**.
+- **Dedup now matters:** 28,649 cases appear in two quarters — certified in one, then *Certified - Withdrawn* in a later one (often a later fiscal year). The latest decision is kept. No plain *Withdrawn* or *Denied* rows appear among the duplicates, so filtering before deduplicating is safe.
+- **`filing_fiscal_year`** (from `received_date`, US fiscal year starting Oct 1) is used for trends instead of the file's fiscal year, because a kept withdrawal row carries the withdrawal date's file, not the year the company filed.
+
+---
+
+## Hiring vs. extensions — is a sponsor still hiring?
+
+Some large employers keep filing LCAs mainly to **extend** existing H-1B employees while rarely hiring new ones. Each LCA records which kind of petition it supports, so this can be measured per company and per year.
+
+| LCA column | Meaning | Counted as |
+|---|---|---|
+| `NEW_EMPLOYMENT` | a new H-1B worker (includes F-1 OPT → H-1B changes) | hiring |
+| `CHANGE_EMPLOYER` | a worker transferring in from another employer | hiring |
+| `CONTINUED_EMPLOYMENT` | an extension for an existing worker | extension |
+| `CHANGE_PREVIOUS_EMPLOYMENT` | changed terms for an existing worker | extension |
+| `AMENDED_PETITION` | an amended petition for an existing worker | extension |
+| `NEW_CONCURRENT_EMPLOYMENT` | a second, concurrent H-1B job | neither (reported separately) |
+
+```
+hiring_share = (new hires + transfers in) / (new hires + transfers in + extensions + concurrent)
+```
+
+The denominator is the sum of the petition categories rather than `TOTAL_WORKER_POSITIONS`: on some filings the categories add up to more than the total, which produced shares above 1.
+
+**National picture (all sponsors):**
+
+| Filing year | Positions | New hires | Transfers in | Extensions | Hiring share |
+|---|---|---|---|---|---|
+| 2024 | 769,988 | 259,544 | 114,488 | 393,660 | 48.6% |
+| 2025 | 891,644 | 288,688 | 131,725 | 469,956 | 47.2% |
+| 2026 | 962,519 | 297,350 | 172,429 | 491,812 | 48.8% |
+
+About half of all positions are hiring and half retention, every year. Transfers grew fastest (+51% over two years vs. +15% for new hires).
+
+**Labels** (`company_hiring_status`, based on the latest filing year):
+
+| Label | Rule |
+|---|---|
+| No recent filings | no filings in FY2026 |
+| Too few filings | fewer than 5 LCAs in the latest year |
+| Extensions only | hiring share < 10% |
+| Limited hiring (mostly extensions) | 10% ≤ share < 30% |
+| Actively hiring | share ≥ 30% |
+
+The minimum is based on **filings, not positions**: one LCA can cover up to 100 positions (e.g. 2 filings listing 200 "new hires"), which says little about real hiring. Of the 12,023 companies with enough data, 75% are *Actively hiring*, 17% *Limited hiring* and 8% *Extensions only*. The table also keeps `hiring_share_3yr` (all years pooled) and `hiring_share_change` (latest minus first year).
+
+**Example — Bank of America N.A.:** hiring share 25.6% → 23.5% → 23.8% (FY2024–26), about half the national rate; roughly 100–120 new-employment and 30–60 transfer positions a year, against 400–600 extensions. Label: *Limited hiring (mostly extensions)* — retention-heavy, but not zero.
+
+---
 
 ## Known limitations
-- LCA worksite fields show only the first worksite per filing; distribution is measured across many filings.
-- LCAs show where people work, not whether a role is remote. "Distributed" means many locations: it captures remote-first companies (Coinbase, Reddit) but also firms with many regional or project offices (engineering, insurance). Job postings (Phase 2) separate the two.
-- Large companies appear as several legal entities (e.g. four Amazon FEINs in the top 20). A parent-company rollup is a planned enhancement.
-- University systems with exactly 5 campus names under one FEIN (e.g. Minnesota State) fall at the umbrella threshold and are not split.
+
+- **An LCA is the first step of the H-1B process**, not an approved petition: counts show an employer's intent and pattern, not visas issued.
+- **Trends cover FY2024–FY2026 only.** Earlier filing years appear only as later withdrawals of old LCAs (100% *Certified - Withdrawn* for 2020–2022) or late-FY2023 filings, so they're excluded from trends but kept in totals.
+- **FY2023 has no `EMPLOYER_FEIN`.** Planned: backfill via a normalized-name → FEIN lookup built from later years.
+- **New employment includes OPT → H-1B conversions**, so some "new hires" are people already working at the company.
+- **Positions ≠ people:** some employers file few LCAs covering many positions.
+- **Acquisitions split companies:** e.g. Juniper Networks files through FY2025 and then disappears, consistent with filings moving to the acquirer's FEIN after the acquisition. Planned: a `company_merges` mapping in YAML.
+- **Typo-driven umbrella splits:** a company filing under several misspellings can cross the 5-name umbrella threshold and be split (e.g. one consulting firm into 8 keys). Planned: a `no_split_feins` override.
+- Large companies appear as several legal entities (e.g. several Amazon FEINs); a parent-company rollup is a planned enhancement.
+- LCA worksite fields show only the first worksite per filing; LCAs show where people work, not whether a role is remote.
 - Annualizing hourly pay at 2,080 hours overstates part-time pay (~2% of filings).
-- Cap-exempt status is inferred from NAICS; nonprofit research organizations can't be separated from for-profit R&D.
-- One quarter of data has no time spread; recency weighting arrives once multiple quarters are loaded.
+- Cap-exempt status is inferred from NAICS.
+- `company_type` thresholds (30% / 50%) and hiring thresholds (10% / 30%) are deliberate judgment calls, kept as constants so they can be tuned.
 
 ## Setup
 
@@ -174,14 +293,17 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Download an LCA disclosure file from the DOL link above into `data/raw/`, update the file name in `ingest/explore_lca.py`, then run from the repo root:
+**1. Convert LCA files (local).** Download the quarterly LCA files (Q1–Q4 for each fiscal year) from the DOL link above into `data/raw/`, then:
 
 ```bash
-python -m ingest.explore_lca   # profile columns, build the Parquet cache
-python -m ingest.clean_lca     # run the pipeline and print data-quality checks
+python -m ingest.explore_lca   # one Parquet per file in data/interim/lca/ + per-file profile
 ```
 
-To load into BigQuery, authenticate and set your project (the `h1b_jobs` dataset must exist):
+**2. Databricks.** In Unity Catalog create schemas `h1b_bronze`, `h1b_silver`, `h1b_gold` and volume `h1b_bronze.raw`; upload the Parquet files to `/Volumes/workspace/h1b_bronze/raw/`; clone this repo as a Git folder and run the notebooks in `databricks/` in order.
+
+**3. Job matching (local).** Copy `config/candidates/example.yml` to `config/candidates/<your-name>.yml`, edit it, and run the Phase 2 scripts (`discover_boards` → `fetch_postings` → `parse_postings` → `sponsor_evidence` → `rank_jobs`).
+
+**BigQuery (Phase 1–2):**
 
 ```bash
 gcloud auth application-default login
@@ -192,14 +314,32 @@ python -m ingest.load_bq
 ## Project structure
 
 ```
-├── data/              # raw LCA files + Parquet cache (gitignored)
+├── config/
+│   ├── ats_boards.yml       # discovery, parsing, evidence and ranking settings
+│   ├── regions.yml          # US regions -> states
+│   └── candidates/
+│       └── example.yml      # profile template (personal copies are gitignored)
+├── data/                    # raw files, Parquet, reference data (gitignored)
+├── databricks/
+│   ├── 01_bronze_lca.py     # bronze: raw quarterly files -> Delta
+│   ├── silver_lca.py        # silver: filter, types, wages, company key
+│   ├── 03_gold_lca.py       # gold: company profiles, labels, sponsor ranking
+│   └── 04_gold_hiring.py    # gold: hiring vs. extensions per company and year
 ├── ingest/
-│   ├── explore_lca.py # column selection and profiling
-│   ├── clean_lca.py   # filtering, types, wages, company key, labels, ranking, run()
-│   └── load_bq.py     # load filings and sponsors tables into BigQuery
+│   ├── explore_lca.py       # Excel -> Parquet per quarter, schema-drift handling, profiling
+│   ├── clean_lca.py         # Phase 1 pandas pipeline (reconciliation baseline)
+│   └── load_bq.py           # load filings and sponsors into BigQuery
+├── jobs/
+│   ├── common.py            # config loading, HTTP session
+│   ├── discover_boards.py   # find Greenhouse / Lever boards for sponsors
+│   ├── fetch_postings.py    # download postings
+│   ├── parse_postings.py    # unified posting schema
+│   ├── sponsor_evidence.py  # link postings to LCA history
+│   ├── load_postings.py     # load postings into BigQuery
+│   ├── rank_jobs.py         # per-candidate ranking and daily picks
+│   └── test_*.py            # tests for selection and sent history
 ├── sql/
-│   └── checks.sql     # verification queries
+│   └── checks.sql           # verification queries
 ├── requirements.txt
-├── dags/              # Airflow DAGs
 └── README.md
 ```
