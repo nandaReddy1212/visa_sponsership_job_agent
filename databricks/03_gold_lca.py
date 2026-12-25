@@ -1,6 +1,7 @@
 # Databricks notebook source
 # /// script
 # [tool.databricks.environment]
+# base_environment = "databricks_ai_v6"
 # environment_version = "6"
 # ///
 from pyspark.sql import functions as F
