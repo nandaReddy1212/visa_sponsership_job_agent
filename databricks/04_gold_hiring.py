@@ -96,3 +96,21 @@ by_year.write.mode("overwrite").option("overwriteSchema", "true") \
        .saveAsTable("workspace.h1b_gold.company_hiring_by_year")
 status.write.mode("overwrite").option("overwriteSchema", "true") \
       .saveAsTable("workspace.h1b_gold.company_hiring_status")
+
+# COMMAND ----------
+
+# MAGIC %sql
+# MAGIC CREATE OR REPLACE VIEW workspace.h1b_gold.sponsors_with_hiring AS
+# MAGIC SELECT
+# MAGIC   s.*,
+# MAGIC   h.filings_latest,
+# MAGIC   h.positions_latest,
+# MAGIC   h.new_hires_latest,
+# MAGIC   h.transfers_in_latest,
+# MAGIC   h.hiring_share_latest,
+# MAGIC   h.hiring_share_3yr,
+# MAGIC   h.hiring_share_change,
+# MAGIC   h.hiring_status
+# MAGIC FROM workspace.h1b_gold.sponsors s
+# MAGIC LEFT JOIN workspace.h1b_gold.company_hiring_status h
+# MAGIC   USING (company_key);
