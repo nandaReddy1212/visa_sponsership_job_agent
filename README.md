@@ -343,3 +343,22 @@ python -m ingest.load_bq
 ├── requirements.txt
 └── README.md
 ```
+### Orchestration — Databricks Job with a file-arrival trigger
+
+The four notebooks run as one Databricks Job (`h1b_lca_pipeline`), with each task
+starting only after the previous one succeeds:
+
+    bronze_lca → silver_lca → gold_lca → gold_hiring
+
+| Setting | Value |
+|---|---|
+| Trigger | **File arrival** on `/Volumes/workspace/h1b_bronze/raw/` — uploading a new quarterly Parquet file runs the whole pipeline end to end |
+| Compute | Serverless |
+| Idempotency | Every layer is rebuilt with `mode("overwrite")`, and bronze reads the whole folder, so reruns and late corrections are safe; `CASE_NUMBER` dedup in silver removes cases repeated across quarters |
+| Failure handling | A failed task stops the downstream tasks, so gold never builds on a broken silver; failure emails go to the owner |
+| Definition | The job's YAML is in `databricks/jobs/h1b_lca_pipeline.yml`, versioned with the notebooks |
+
+**Adding a new quarter:** download the DOL file → `python -m ingest.explore_lca`
+(Excel → Parquet, with schema-drift handling) → upload the Parquet to the volume.
+The trigger does the rest. The Excel → Parquet step stays local because the DOL
+files are large Excel workbooks; automating the download is a planned enhancement.
