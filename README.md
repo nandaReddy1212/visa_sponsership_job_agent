@@ -34,7 +34,7 @@ flowchart LR
 |---|---|---|
 | 1 | LCA data → cleaning → company profiles → sponsor ranking → BigQuery | ✅ Done |
 | 2 | Greenhouse / Lever job ingestion, sponsor evidence, per-candidate ranking | ✅ Done |
-| 3 | Migrate the LCA pipeline to Databricks (bronze/silver/gold), add 3 fiscal years and hiring-vs-extensions analysis | ✅ LCA pipeline done · ⏳ job postings to Databricks, Workflow scheduling |
+| 3 || 3 | Migrate the LCA pipeline to Databricks (bronze/silver/gold), add 3 fiscal years, hiring-vs-extensions analysis, scheduled Job | ✅ LCA pipeline + Job done · ⏳ job postings to Databricks |Workflow scheduling |
 | 4 | ADK + Gemini matching agent (incl. sponsors not on Greenhouse/Lever) | Planned |
 | 5 | Daily top-10 email | Planned |
 
