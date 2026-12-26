@@ -1,0 +1,35 @@
+resources:
+  jobs:
+    h1b_lca_pipeline:
+      name: h1b_lca_pipeline
+      tasks:
+        - task_key: bronze_lca
+          notebook_task:
+            notebook_path: /Workspace/Users/shivahunks.riders@gmail.com/visa_sponsership_job_agent/databricks/01_bronze_lca
+            source: WORKSPACE
+        - task_key: silver_lca
+          depends_on:
+            - task_key: bronze_lca
+          notebook_task:
+            notebook_path: /Workspace/Users/shivahunks.riders@gmail.com/visa_sponsership_job_agent/databricks/02_silver_lca
+            source: WORKSPACE
+        - task_key: gold_lca
+          depends_on:
+            - task_key: silver_lca
+          notebook_task:
+            notebook_path: /Workspace/Users/shivahunks.riders@gmail.com/visa_sponsership_job_agent/databricks/03_gold_lca
+            source: WORKSPACE
+        - task_key: gold_hiring
+          depends_on:
+            - task_key: gold_lca
+          notebook_task:
+            notebook_path: /Workspace/Users/shivahunks.riders@gmail.com/visa_sponsership_job_agent/databricks/04_gold_hiring
+            source: WORKSPACE
+      queue:
+        enabled: true
+      performance_target: PERFORMANCE_OPTIMIZED
+      parent_path: /Workspace/Users/shivahunks.riders@gmail.com
+      triggers:
+        - pause_status: UNPAUSED
+          file_arrival:
+            url: /Volumes/workspace/h1b_bronze/raw/
