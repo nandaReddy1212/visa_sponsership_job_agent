@@ -7,19 +7,21 @@ dbutils.widgets.text("candidate", "example")
 dbutils.widgets.text("zip", "")
 dbutils.widgets.text("soc_codes", "15-1243,15-2051")     # comma-separated
 dbutils.widgets.text("radius_miles", "50")
+dbutils.widgets.text("exclude_types", "") 
 
 # COMMAND ----------
 
+import re
 CANDIDATE = dbutils.widgets.get("candidate")
 HOME_ZIP = dbutils.widgets.get("zip").strip()
 SOC_CODES = [s.strip() for s in dbutils.widgets.get("soc_codes").split(",") if s.strip()]
 RADIUS = float(dbutils.widgets.get("radius_miles"))
+STAFFING_CONSULTINGS = [re.sub(r"\s+", "_", s).lower() for s in dbutils.widgets.get("exclude_types").split(",") if s.strip()]
 
 # COMMAND ----------
 
 from pyspark.sql import functions as F
 from pyspark.sql.window import Window
-import re
 
 # COMMAND ----------
 
@@ -135,9 +137,15 @@ hiring_company = watch.filter((F.col("hiring_status") == "Actively hiring") & (F
 
 # COMMAND ----------
 
-w_hires = Window.orderBy(F.col("location_tier"), F.desc("role_hires_total"), F.asc("sponsor_rank"))
+w_hires = Window.orderBy(F.col("location_tier"), F.desc("role_hires_total"), F.col("sponsor_rank").asc_nulls_last())
 hiring_company = hiring_company.withColumn("watch_rank", F.row_number().over(w_hires))
 top_hiring = hiring_company.filter(F.col("watch_rank") <= 25)
+
+# COMMAND ----------
+
+top_hiring.select("watch_rank", "company_name", "company_type", "location_tier", "worksite_city",
+           "distance_miles", "role_filings_total", "role_hires_total", "role_median_wage",
+           "hiring_status").show(25, truncate=False)
 
 # COMMAND ----------
 
