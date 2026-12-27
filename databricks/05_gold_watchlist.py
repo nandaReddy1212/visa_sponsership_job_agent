@@ -135,4 +135,17 @@ hiring_company = watch.filter((F.col("hiring_status") == "Actively hiring") & (F
 
 # COMMAND ----------
 
-hiring_company.count()
+w_hires = Window.orderBy(F.col("location_tier"), F.desc("role_hires_total"), F.asc("sponsor_rank"))
+hiring_company = hiring_company.withColumn("watch_rank", F.row_number().over(w_hires))
+top_hiring = hiring_company.filter(F.col("watch_rank") <= 25)
+
+# COMMAND ----------
+
+top_hiring = top_hiring.withColumns({
+    "candidate":F.lit(CANDIDATE),
+    "run_date": F.current_date(),
+})
+(top_hiring.write.mode("overwrite")
+    .option("replaceWhere", f"candidate = '{CANDIDATE}'")
+    .saveAsTable("workspace.h1b_gold.sponsors_to_watch"))
+
