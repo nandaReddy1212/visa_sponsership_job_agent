@@ -4,35 +4,35 @@ resources:
       name: h1b_lca_pipeline
       email_notifications:
         on_failure:
-          - nandareddy172@gmail.com
+          - <your-email>
       tasks:
         - task_key: bronze_lca
           notebook_task:
-            notebook_path: /Workspace/Users/shivahunks.riders@gmail.com/visa_sponsership_job_agent/databricks/01_bronze_lca
+            notebook_path: /Workspace/Users/<your-user>/visa_sponsership_job_agent/databricks/01_bronze_lca
             source: WORKSPACE
         - task_key: silver_lca
           depends_on:
             - task_key: bronze_lca
           notebook_task:
-            notebook_path: /Workspace/Users/shivahunks.riders@gmail.com/visa_sponsership_job_agent/databricks/02_silver_lca
+            notebook_path: /Workspace/Users/<your-user>/visa_sponsership_job_agent/databricks/02_silver_lca
             source: WORKSPACE
         - task_key: gold_lca
           depends_on:
             - task_key: silver_lca
           notebook_task:
-            notebook_path: /Workspace/Users/shivahunks.riders@gmail.com/visa_sponsership_job_agent/databricks/03_gold_lca
+            notebook_path: /Workspace/Users/<your-user>/visa_sponsership_job_agent/databricks/03_gold_lca
             source: WORKSPACE
         - task_key: gold_hiring
           depends_on:
             - task_key: gold_lca
           notebook_task:
-            notebook_path: /Workspace/Users/shivahunks.riders@gmail.com/visa_sponsership_job_agent/databricks/04_gold_hiring
+            notebook_path: /Workspace/Users/<your-user>/visa_sponsership_job_agent/databricks/04_gold_hiring
             source: WORKSPACE
         - task_key: watchlist
           depends_on:
             - task_key: gold_hiring
           notebook_task:
-            notebook_path: /Workspace/Users/shivahunks.riders@gmail.com/visa_sponsership_job_agent/databricks/05_gold_watchlist
+            notebook_path: /Workspace/Users/<your-user>/visa_sponsership_job_agent/databricks/05_gold_watchlist
             base_parameters:
               candidate: "candidate-name"
               zip: "<your-zip>"
@@ -44,7 +44,7 @@ resources:
       queue:
         enabled: true
       performance_target: PERFORMANCE_OPTIMIZED
-      parent_path: /Workspace/Users/shivahunks.riders@gmail.com
+      parent_path: /Workspace/Users/<your-user>
       triggers:
         - pause_status: UNPAUSED
           file_arrival:
