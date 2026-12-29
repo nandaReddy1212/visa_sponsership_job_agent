@@ -16,7 +16,7 @@ CANDIDATE = dbutils.widgets.get("candidate")
 HOME_ZIP = dbutils.widgets.get("zip").strip()
 SOC_CODES = [s.strip() for s in dbutils.widgets.get("soc_codes").split(",") if s.strip()]
 RADIUS = float(dbutils.widgets.get("radius_miles"))
-STAFFING_CONSULTINGS = [re.sub(r"\s+", "_", s).lower() for s in dbutils.widgets.get("exclude_types").split(",") if s.strip()]
+EXCLUDE_TYPES = [s.strip().lower() for s in dbutils.widgets.get("exclude_types").split(",") if s.strip()]
 
 # COMMAND ----------
 
@@ -60,6 +60,7 @@ def build_role_site(df):
         F.sum(hires).alias("role_hires"),
         F.bround(F.median(F.when(~F.col("wage_is_suspect"), F.col("wage_annual_from"))), 0).alias("role_median_wage"),
         F.max("decision_date").alias("last_filed"),
+        F.sum(F.when(hires > 0, 1).otherwise(0)).alias("role_hiring_filings")
     )
     return role_sites
 
@@ -100,13 +101,16 @@ sites = sites.withColumn("distance_miles",
 
 w_co = Window.partitionBy("company_key")
 w_near = w_co.orderBy(F.col("distance_miles").asc_nulls_last(), F.desc("role_filings"))
-
+near = F.col("distance_miles") <= RADIUS
 nearest = (sites
     .withColumns({
         "role_filings_total": F.sum("role_filings").over(w_co),
         "role_hires_total": F.sum("role_hires").over(w_co),
         "n_role_sites": F.count("*").over(w_co),
         "rn": F.row_number().over(w_near),
+        "role_filings_near": F.sum(F.when(near,F.col("role_filings")).otherwise(0)).over(w_co),
+        "role_hiring_filings_near": F.sum(F.when(near, F.col("role_hiring_filings")).otherwise(0)).over(w_co),
+        "role_hiring_filings_total": F.sum("role_hiring_filings").over(w_co),
     })
     .filter(F.col("rn") == 1)
     .drop("rn"))
@@ -135,10 +139,20 @@ watch = watch.join(boards, "company_key", "left_anti")
 
 hiring_company = watch.filter((F.col("hiring_status") == "Actively hiring") & (F.col("role_hires_total") > 0))
 
+if EXCLUDE_TYPES:
+    hiring_company = hiring_company.filter(~F.lower(F.col("company_type")).isin(EXCLUDE_TYPES))
+
+print(f"{hiring_company.count():,} companies after filters (excluded types: {EXCLUDE_TYPES or 'none'})")
+
 # COMMAND ----------
 
-w_hires = Window.orderBy(F.col("location_tier"), F.desc("role_hires_total"), F.col("sponsor_rank").asc_nulls_last())
-hiring_company = hiring_company.withColumn("watch_rank", F.row_number().over(w_hires))
+w_rank = Window.orderBy(
+    F.col("location_tier"),
+    F.desc("role_hiring_filings_near"),
+    F.desc("role_filings_near"),
+    F.col("sponsor_rank").asc_nulls_last(),
+)
+hiring_company = hiring_company.withColumn("watch_rank", F.row_number().over(w_rank))
 top_hiring = hiring_company.filter(F.col("watch_rank") <= 25)
 
 # COMMAND ----------
@@ -155,5 +169,6 @@ top_hiring = top_hiring.withColumns({
 })
 (top_hiring.write.mode("overwrite")
     .option("replaceWhere", f"candidate = '{CANDIDATE}'")
+    .option("mergeSchema", "true")
     .saveAsTable("workspace.h1b_gold.sponsors_to_watch"))
 
