@@ -168,6 +168,7 @@ display(top_hiring.orderBy("watch_rank").select("watch_rank","tier_rank", "compa
                   F.initcap("worksite_city").alias("worksite_city"), "distance_miles",
                   "role_hiring_filings_near", "role_filings_near", "role_filings_total",
                   "role_median_wage", "hiring_status"))
+display(top_hiring.groupBy("location_tier").count().orderBy("location_tier"))
 
 # COMMAND ----------
 
