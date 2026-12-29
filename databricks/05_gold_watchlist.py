@@ -33,7 +33,6 @@ print(CANDIDATE, HOME_ZIP, HOME_STATE, SOC_CODES, RADIUS)
 
 # COMMAND ----------
 
-ats_df = spark.table("workspace.h1b_silver.ats_boards")
 zip_geo = spark.table("workspace.h1b_silver.zip_geo")
 
 
@@ -69,7 +68,7 @@ def build_role_site(df):
 
 role_sites = build_role_site(silver)
 print(role_sites.count(), role_sites.select("company_key").distinct().count())
-role_sites.filter(F.col("worksite_state") == HOME_STATE).orderBy(F.desc("role_filings")).show(10, truncate=False)
+role_sites.filter(F.col("worksite_state") == HOME_STATE).orderBy(F.desc("role_filings"))
 
 # COMMAND ----------
 
@@ -111,6 +110,8 @@ nearest = (sites
         "role_filings_near": F.sum(F.when(near,F.col("role_filings")).otherwise(0)).over(w_co),
         "role_hiring_filings_near": F.sum(F.when(near, F.col("role_hiring_filings")).otherwise(0)).over(w_co),
         "role_hiring_filings_total": F.sum("role_hiring_filings").over(w_co),
+        "has_site_near":F.max(F.when(near, 1).otherwise(0)).over(w_co),
+        "has_site_in_state": F.max(F.when(F.col("worksite_state") == HOME_STATE, 1).otherwise(0)).over(w_co),
     })
     .filter(F.col("rn") == 1)
     .drop("rn"))
@@ -118,15 +119,15 @@ nearest = (sites
 # COMMAND ----------
 
 nearest = nearest.withColumn("location_tier",
-                             F.when(F.col("distance_miles") <=RADIUS, "1 Near You")
-                             .when(F.col("worksite_state") == HOME_STATE, "2 Your State")
-                             .otherwise("3 Elsewhere in the US"))
+    F.when(F.col("has_site_near") == 1, "1 Near You")
+     .when(F.col("has_site_in_state") == 1, "2 Your State")
+     .otherwise("3 Elsewhere in the US"))
 
 # COMMAND ----------
 
 sw = spark.table("workspace.h1b_gold.sponsors_with_hiring").select(
     "company_key", "company_name", "company_type", "sponsor_rank",
-    "hiring_status", "hiring_share_latest", "transfers_in_latest")
+    "hiring_status", "hiring_share_latest", "transfers_in_latest","location_pattern")
 
 watch = nearest.join(sw, "company_key", "left")
 
@@ -150,6 +151,8 @@ w_rank = Window.orderBy(
     F.col("location_tier"),
     F.desc("role_hiring_filings_near"),
     F.desc("role_filings_near"),
+    F.desc("role_hiring_filings_total"),     # decides order in tiers 2 and 3
+    F.desc("role_filings_total"),
     F.col("sponsor_rank").asc_nulls_last(),
 )
 hiring_company = hiring_company.withColumn("watch_rank", F.row_number().over(w_rank))
@@ -157,9 +160,10 @@ top_hiring = hiring_company.filter(F.col("watch_rank") <= 25)
 
 # COMMAND ----------
 
-top_hiring.select("watch_rank", "company_name", "company_type", "location_tier", "worksite_city",
-           "distance_miles", "role_filings_total", "role_hires_total", "role_median_wage",
-           "hiring_status").show(25, truncate=False)
+top_hiring.select("watch_rank", "company_name", "company_type", "location_tier",
+                  F.initcap("worksite_city").alias("worksite_city"), "distance_miles",
+                  "role_hiring_filings_near", "role_filings_near", "role_filings_total",
+                  "role_median_wage", "hiring_status")
 
 # COMMAND ----------
 
