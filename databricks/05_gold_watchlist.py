@@ -118,7 +118,7 @@ nearest = (sites
 # COMMAND ----------
 
 nearest = nearest.withColumn("location_tier",
-                             F.when(F.col("distance_miles") <=RADIUS, "1 NearYou")
+                             F.when(F.col("distance_miles") <=RADIUS, "1 Near You")
                              .when(F.col("worksite_state") == HOME_STATE, "2 Your State")
                              .otherwise("3 Elsewhere in the US"))
 
