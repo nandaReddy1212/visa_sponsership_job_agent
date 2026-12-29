@@ -70,7 +70,6 @@ def build_role_site(df):
 # COMMAND ----------
 
 role_sites = build_role_site(silver)
-role_sites.filter(F.col("worksite_state") == HOME_STATE).orderBy(F.desc("role_filings"))
 
 # COMMAND ----------
 
@@ -149,24 +148,24 @@ if EXCLUDE_TYPES:
 
 # COMMAND ----------
 
-w_rank = Window.orderBy(
-    F.col("location_tier"),
-    F.desc("role_hiring_filings_near"),
-    F.desc("role_filings_near"),
-    F.col("distance_miles").asc_nulls_last(),     # closest first in tiers 2–4
-    F.desc("role_hiring_filings_total"),
-    F.desc("role_filings_total"),
-    F.col("sponsor_rank").asc_nulls_last(),
-)
-hiring_company = hiring_company.withColumn("watch_rank", F.row_number().over(w_rank))
-top_hiring = hiring_company.filter(F.col("watch_rank") <= 25)
+TIER_SLOTS = {"1 Near You": 15, "2 Within commute range": 5, "3 Your State": 5}
+
+w_tier = Window.partitionBy("location_tier").orderBy(
+    F.desc("role_hiring_filings_near"), F.desc("role_filings_near"),
+    F.col("distance_miles").asc_nulls_last(),
+    F.desc("role_hiring_filings_total"), F.col("sponsor_rank").asc_nulls_last())
+
+slots = F.create_map(*[F.lit(x) for kv in TIER_SLOTS.items() for x in kv])
+top_hiring = (hiring_company
+    .withColumn("tier_rank", F.row_number().over(w_tier))
+    .filter(F.col("tier_rank") <= F.coalesce(F.try_element_at(slots, F.col("location_tier")), F.lit(0))))
 
 # COMMAND ----------
 
-top_hiring.select("watch_rank", "company_name", "company_type", "location_tier",
+display(top_hiring.select("tier_rank", "company_name", "company_type", "location_tier",
                   F.initcap("worksite_city").alias("worksite_city"), "distance_miles",
                   "role_hiring_filings_near", "role_filings_near", "role_filings_total",
-                  "role_median_wage", "hiring_status")
+                  "role_median_wage", "hiring_status"))
 
 # COMMAND ----------
 
