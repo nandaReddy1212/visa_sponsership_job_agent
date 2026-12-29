@@ -8,7 +8,7 @@ dbutils.widgets.text("zip", "")
 dbutils.widgets.text("soc_codes", "15-1243,15-2051")     # comma-separated
 dbutils.widgets.text("radius_miles", "50")
 dbutils.widgets.text("commute_miles", "100")
-dbutils.widgets.text("exclude_types", "Staffing,IT Consulting") 
+dbutils.widgets.text("exclude_types", "") 
 
 # COMMAND ----------
 

@@ -37,9 +37,9 @@ resources:
               candidate: "candidate-name"
               zip: "<your-zip>"
               soc_codes: 15-1243,15-2051
-              radius_miles: "<your_commute_distance>"
-              commute_miles: "2*radius_miles"
-              exclude_types: Staffing,IT Consulting
+              radius_miles: "50"
+              commute_miles: "100"
+              exclude_types: ""
             source: WORKSPACE
       queue:
         enabled: true
