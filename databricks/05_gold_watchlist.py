@@ -159,10 +159,12 @@ slots = F.create_map(*[F.lit(x) for kv in TIER_SLOTS.items() for x in kv])
 top_hiring = (hiring_company
     .withColumn("tier_rank", F.row_number().over(w_tier))
     .filter(F.col("tier_rank") <= F.coalesce(F.try_element_at(slots, F.col("location_tier")), F.lit(0))))
+top_hiring = top_hiring.withColumn(
+    "watch_rank", F.row_number().over(Window.orderBy("location_tier", "tier_rank")))
 
 # COMMAND ----------
 
-display(top_hiring.select("tier_rank", "company_name", "company_type", "location_tier",
+display(top_hiring.orderBy("watch_rank").select("watch_rank","tier_rank", "company_name", "company_type", "location_tier",
                   F.initcap("worksite_city").alias("worksite_city"), "distance_miles",
                   "role_hiring_filings_near", "role_filings_near", "role_filings_total",
                   "role_median_wage", "hiring_status"))
