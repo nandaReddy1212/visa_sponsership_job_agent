@@ -7,6 +7,7 @@ dbutils.widgets.text("candidate", "example")
 dbutils.widgets.text("zip", "")
 dbutils.widgets.text("soc_codes", "15-1243,15-2051")     # comma-separated
 dbutils.widgets.text("radius_miles", "50")
+dbutils.widgets.text("commute_miles", "100")
 dbutils.widgets.text("exclude_types", "") 
 
 # COMMAND ----------
@@ -16,7 +17,9 @@ CANDIDATE = dbutils.widgets.get("candidate")
 HOME_ZIP = dbutils.widgets.get("zip").strip()
 SOC_CODES = [s.strip() for s in dbutils.widgets.get("soc_codes").split(",") if s.strip()]
 RADIUS = float(dbutils.widgets.get("radius_miles"))
+COMMUTE = float(dbutils.widgets.get("commute_miles"))
 EXCLUDE_TYPES = [s.strip().lower() for s in dbutils.widgets.get("exclude_types").split(",") if s.strip()]
+
 
 # COMMAND ----------
 
@@ -29,6 +32,8 @@ assert HOME_ZIP, "Enter your ZIP code in the 'zip' parameter"
 home = spark.table("workspace.h1b_silver.zip_geo").filter(F.col("zip") == HOME_ZIP).first()
 assert home, f"ZIP {HOME_ZIP} not found in zip_geo"
 HOME_LAT, HOME_LON, HOME_STATE = home["lat"], home["lon"], home["state"]
+assert re.fullmatch(r"[A-Za-z0-9_-]+", CANDIDATE), "candidate: letters, digits, _ or - only"
+assert COMMUTE >= RADIUS, "commute_miles should be at least radius_miles"
 
 # COMMAND ----------
 
@@ -117,8 +122,9 @@ nearest = (sites
 
 nearest = nearest.withColumn("location_tier",
     F.when(F.col("has_site_near") == 1, "1 Near You")
-     .when(F.col("has_site_in_state") == 1, "2 Your State")
-     .otherwise("3 Elsewhere in the US"))
+     .when(F.col("distance_miles") <= COMMUTE, "2 Within commute range")
+     .when(F.col("has_site_in_state") == 1, "3 Your State")
+     .otherwise("4 Elsewhere in the US"))
 
 # COMMAND ----------
 
@@ -147,7 +153,8 @@ w_rank = Window.orderBy(
     F.col("location_tier"),
     F.desc("role_hiring_filings_near"),
     F.desc("role_filings_near"),
-    F.desc("role_hiring_filings_total"),     # decides order in tiers 2 and 3
+    F.col("distance_miles").asc_nulls_last(),     # closest first in tiers 2–4
+    F.desc("role_hiring_filings_total"),
     F.desc("role_filings_total"),
     F.col("sponsor_rank").asc_nulls_last(),
 )
