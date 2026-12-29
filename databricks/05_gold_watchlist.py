@@ -29,7 +29,6 @@ assert HOME_ZIP, "Enter your ZIP code in the 'zip' parameter"
 home = spark.table("workspace.h1b_silver.zip_geo").filter(F.col("zip") == HOME_ZIP).first()
 assert home, f"ZIP {HOME_ZIP} not found in zip_geo"
 HOME_LAT, HOME_LON, HOME_STATE = home["lat"], home["lon"], home["state"]
-print(CANDIDATE, HOME_ZIP, HOME_STATE, SOC_CODES, RADIUS)
 
 # COMMAND ----------
 
@@ -50,7 +49,6 @@ def build_role_site(df):
         (F.col("filing_fiscal_year") == LATEST_YEAR)
         & F.substring("soc_code", 1, 7).isin(SOC_CODES)
     )
-    print(f"{role_rows.count():,} filings for SOC {SOC_CODES} in FY{LATEST_YEAR}")
 
     hires = F.coalesce(F.col("new_employment"), F.lit(0)) + F.coalesce(F.col("change_employer"), F.lit(0))
 
@@ -67,7 +65,6 @@ def build_role_site(df):
 # COMMAND ----------
 
 role_sites = build_role_site(silver)
-print(role_sites.count(), role_sites.select("company_key").distinct().count())
 role_sites.filter(F.col("worksite_state") == HOME_STATE).orderBy(F.desc("role_filings"))
 
 # COMMAND ----------
@@ -143,7 +140,6 @@ hiring_company = watch.filter((F.col("hiring_status") == "Actively hiring") & (F
 if EXCLUDE_TYPES:
     hiring_company = hiring_company.filter(~F.lower(F.col("company_type")).isin(EXCLUDE_TYPES))
 
-print(f"{hiring_company.count():,} companies after filters (excluded types: {EXCLUDE_TYPES or 'none'})")
 
 # COMMAND ----------
 
