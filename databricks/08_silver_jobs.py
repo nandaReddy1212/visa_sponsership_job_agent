@@ -82,4 +82,48 @@ assert lever_std.columns == STD_COLUMNS, f"column mismatch: {lever_std.columns}"
 
 # COMMAND ----------
 
+jobs = gh_std.unionByName(lever_std)
+
+# COMMAND ----------
+
+ENTITIES = {"&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&#x27;": "'", "&nbsp;": " "}
+def _unescape(c):
+    """Decode the common HTML entities; &amp; last, so '&amp;lt;' becomes the text '&lt;'."""
+    for ent, ch in ENTITIES.items():
+        c = F.regexp_replace(c, ent, ch)
+    return F.regexp_replace(c, "&amp;", "&")
+
+def html_to_text(c):
+    """Column -> Column: escaped HTML -> plain text with paragraph breaks."""
+    c = _unescape(c)                                                     # Greenhouse: &lt;p&gt; -> <p>
+    c = F.regexp_replace(c, r"(?i)<br\s*/?>|</(p|div|li|h[1-6]|ul|ol)>", "\n")   # block ends -> line breaks
+    c = F.regexp_replace(c, r"<[^>]+>", "")                              # remove all remaining tags
+    c = _unescape(c)                                                     # entities that were inside the text
+    c = F.regexp_replace(c, r"[ \t]+", " ")                              # collapse spaces
+    c = F.regexp_replace(c, r"\n\s*\n+", "\n\n")                         # collapse blank lines
+    return F.nullif(F.trim(c), F.lit(""))
+
+
+
+# COMMAND ----------
+
+jobs = jobs.withColumns({
+    "job_uid": F.concat_ws(":", F.col("ats"), F.col("slug"), F.col("source_job_id")),
+    "description_text": html_to_text(F.col("description_raw"))
+})
+jobs = jobs.withColumn("description_chars", F.length("description_text"))
+
+
+# COMMAND ----------
+
+jobs.groupBy("ats").agg(F.median("description_chars"), F.sum(F.col("description_text").isNull().cast("int"))).show()
+jobs.select("description_text").filter(F.col("ats") == "greenhouse").show(1, truncate=1000)
+
+# COMMAND ----------
+
+jobs.count()
+jobs.select("job_uid").distinct().count()
+
+# COMMAND ----------
+
 
