@@ -2,7 +2,14 @@
 # /// script
 # [tool.databricks.environment]
 # environment_version = "6"
+# dependencies = [
+#   "pycountry",
+# ]
 # ///
+# MAGIC %pip install pycountry
+
+# COMMAND ----------
+
 from pyspark.sql import functions as F
 
 # COMMAND ----------
@@ -83,6 +90,17 @@ assert lever_std.columns == STD_COLUMNS, f"column mismatch: {lever_std.columns}"
 # COMMAND ----------
 
 jobs = gh_std.unionByName(lever_std)
+def clean_text(c):
+    """Column -> Column: normalize full-width commas and non-breaking spaces, collapse whitespace."""
+    c = F.regexp_replace(c, "，", ",")
+    c = F.regexp_replace(c, "\u00a0", " ")
+    c = F.regexp_replace(c, r"\s+", " ")
+    return F.nullif(F.trim(c), F.lit(""))
+
+jobs = jobs.withColumns({
+    "location_raw": clean_text(F.col("location_raw")),
+    "all_locations": F.transform("all_locations", clean_text)
+})
 
 # COMMAND ----------
 
@@ -116,14 +134,68 @@ jobs = jobs.withColumn("description_chars", F.length("description_text"))
 
 # COMMAND ----------
 
-jobs.groupBy("ats").agg(F.median("description_chars"), F.sum(F.col("description_text").isNull().cast("int"))).show()
-jobs.select("description_text").filter(F.col("ats") == "greenhouse").show(1, truncate=1000)
+loc_text = F.concat_ws(" ",
+    F.col("location_raw"),
+    F.col("title"),
+    F.array_join(F.col("all_locations"), " "))
+
+is_hybrid = loc_text.rlike(r"(?i)\bhybrid\b")
+is_remote = loc_text.rlike(r"(?i)\b(remote|anywhere|distributed|work from home|wfh)\b")
+LEVER_WORKPLACE = {"remote": "remote", "hybrid": "hybrid", "on-site": "onsite", "onsite": "onsite"}
+lever_map = F.create_map(*[F.lit(x) for kv in LEVER_WORKPLACE.items() for x in kv])
+lever_wp = F.try_element_at(lever_map, F.lower(F.col("workplace_type_raw")))
+jobs = jobs.withColumn("workplace_type",
+     F.coalesce(lever_wp,
+     F.when(is_remote, "remote")
+     .when(is_hybrid, "hybrid")
+     .otherwise("unknown")))
 
 # COMMAND ----------
 
-jobs.count()
-jobs.select("job_uid").distinct().count()
+import re, yaml, pycountry
+PARSE = yaml.safe_load(open("../config/ats_boards.yml"))["parse"]
+US_STATES = ("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO "
+             "MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC").split()
+
+US_STATE_NAMES = [
+    "Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado", "Connecticut",
+    "Delaware", "Florida", "Georgia", "Hawaii", "Idaho", "Illinois", "Indiana", "Iowa",
+    "Kansas", "Kentucky", "Louisiana", "Maine", "Maryland", "Massachusetts", "Michigan",
+    "Minnesota", "Mississippi", "Missouri", "Montana", "Nebraska", "Nevada", "New Hampshire",
+    "New Jersey", "New Mexico", "New York", "North Carolina", "North Dakota", "Ohio",
+    "Oklahoma", "Oregon", "Pennsylvania", "Rhode Island", "South Carolina", "South Dakota",
+    "Tennessee", "Texas", "Utah", "Vermont", "Virginia", "Washington", "West Virginia",
+    "Wisconsin", "Wyoming",
+]
+CA_PROVINCES = "AB BC MB NB NL NS NT NU ON PE QC SK YT".split()
+
+def word_list(words):
+    return r"\b(" + "|".join(map(re.escape, words)) + r")\b"
+
+COUNTRY_NAMES = sorted({name
+                        for c in pycountry.countries if c.alpha_2 not in {"US", "UM"}
+                        for name in (c.name, getattr(c, "common_name", None)) if name})
+
+US_PAT = (r"\b(United States|USA|U\.S\.A?\.?|US|D\.C\.)"
+          r"|[,;\-]\s*(" + "|".join(US_STATES) + r")\b"
+          r"|\b(" + "|".join(US_STATE_NAMES) + r")\b")
+US_CITIES_PAT = "(?i)" + word_list(PARSE["us_cities"])
+NON_US_PAT = "(?i)" + word_list(COUNTRY_NAMES + PARSE["non_us_markers"])
+CA_PROVINCE_PAT = r"[,;\-]\s*(" + "|".join(CA_PROVINCES) + r")\b"
+
+loc_only = F.concat_ws(" ", F.col("location_raw"), F.array_join(F.col("all_locations"), " "))
+jobs = jobs.withColumn(
+    "is_us", 
+    F.when(F.col("country").isNotNull(), F.upper(F.col("country")).isin("US", "USA"))
+     .when(loc_only.rlike(US_PAT) | loc_only.rlike(US_CITIES_PAT), True)
+     .when(loc_only.rlike(NON_US_PAT) | loc_only.rlike(CA_PROVINCE_PAT), False)
+)
+
+
+
+
 
 # COMMAND ----------
 
-
+jobs.groupBy("ats", "is_us").count().orderBy("ats", "is_us").show()
+jobs.filter(F.col("is_us").isNull()).groupBy("location_raw").count().orderBy(F.desc("count")).show(15, truncate=False)
