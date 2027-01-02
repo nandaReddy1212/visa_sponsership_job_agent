@@ -151,7 +151,14 @@ parse:
     - Barcelona, 
     - Abu 
     - Dhabi, 
-    - Chennai
+    - Chennai,
+    - Warsaw, 
+    - Madrid, 
+    - Shanghai, 
+    - Sao Paulo, 
+    - São Paulo, 
+    - México,
+    - Gift City
 
 evidence:
   title_match_min: 0.6       # share of the shorter title's words that must match
