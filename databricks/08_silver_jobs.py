@@ -199,3 +199,20 @@ jobs = jobs.withColumn(
 
 jobs.groupBy("ats", "is_us").count().orderBy("ats", "is_us").show()
 jobs.filter(F.col("is_us").isNull()).groupBy("location_raw").count().orderBy(F.desc("count")).show(15, truncate=False)
+
+# COMMAND ----------
+
+GENERIC_LOCATIONS = ["remote", "hybrid", "in-office", "distributed", "anywhere"]
+loc = F.col("location_raw")
+is_generic = F.lower(loc).isin(GENERIC_LOCATIONS) 
+offices = F.nullif(F.array_join(F.slice(F.col("all_locations"), 1,3),", "), F.lit(""))
+office_loc = F.concat_ws(" · ", loc, offices)
+jobs = jobs.withColumn("location_display", F.when(loc.isNotNull() & (~is_generic), loc)
+                        .when(loc.isNotNull() & offices.isNotNull() & (F.lower(loc) != F.lower(offices)), office_loc)
+                        .otherwise(F.coalesce(loc, offices)))
+jobs.filter(F.lower("location_raw").isin(GENERIC_LOCATIONS)) \
+    .select("location_raw", "all_locations", "location_display").show(10, truncate=False)
+
+# COMMAND ----------
+
+
